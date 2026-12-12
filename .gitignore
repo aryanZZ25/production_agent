@@ -15,3 +15,7 @@ reflections.db
 
 # Python cache files
 *.pyc
+# Local Groq quota accounting
+groq_budget.sqlite3*
+# Local Gemini quota accounting
+gemini_budget.sqlite3*

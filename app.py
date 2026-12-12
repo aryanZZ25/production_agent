@@ -1,211 +1,511 @@
-""" app.py - Daily Reflection (chatbot mode) """
+""" app.py - Pluto Daily Reflection & Accountability Coach """
 from __future__ import annotations
-import html
+
 from datetime import date, datetime
-from typing import Any, TypedDict
+import uuid
+import os
+
 import streamlit as st
-from database import get_all_reflections, init_db, save_reflection
-from llm import chat_reply, generate_summary
+import streamlit.components.v1 as components
 
-class Message(TypedDict):
-    role: str
-    content: str
-
-class ReflectionFeedback(TypedDict):
-    summary: str
-    wins: str
-    challenges: str
-    focus: str
+from database import (
+    get_open_commitments,
+    init_db,
+    save_reflection_with_memory,
+    update_reflection_with_memory,
+)
+from llm import (
+    MAX_CONVERSATION_TURNS,
+    DiagnosticsTracker,
+    factual_reflection,
+    request_status,
+    generate_opening_message,
+    generate_reflection_report,
+    report_to_legacy_fields,
+    run_chat_turn,
+)
+from models import ActionItem, DailyReflectionReport, JournalState, items_match
+from theme import (
+    esc,
+    inject_theme,
+    render_bullets_card,
+    render_result_card,
+    render_sidebar,
+)
 
 st.set_page_config(
     page_title="Pluto - Daily Reflection",
-    layout="wide",
+    layout="centered",
     initial_sidebar_state="expanded",
 )
+inject_theme()
 
-st.markdown(
-    """ 
-<style>
-    .stApp { background-color: #0f0f0f; }
-    #MainMenu, footer { visibility: hidden; }
-    [data-testid="stSidebar"] {
-        background-color: #111 !important;
-        border-right: 1px solid #1c1c1c !important;
-    }
-    [data-testid="stSidebar"] .stMarkdown p { color: #555 !important; font-size: 0.8rem; }
-    .sidebar-logo { font-size: 1.2rem; font-weight: 700; color: #e0e0e0; letter-spacing: 0; margin-bottom: 0.15rem; }
-    .sidebar-sub  { font-size: 0.75rem; color: #3a3a3a; margin-bottom: 2rem; }
-    .page-title { font-size: 1.5rem; font-weight: 600; color: #e8e8e8; letter-spacing: 0; margin-bottom: 0.2rem; }
-    .page-date  { font-size: 0.85rem; color: #444; margin-bottom: 1.5rem; }
-    .bubble-wrap { display: flex; margin-bottom: 1.2rem; }
-    .bubble-wrap.user { justify-content: flex-end; }
-    .bubble-wrap.ai   { justify-content: flex-start; }
-    .bubble {
-        max-width: 65%;
-        padding: 0.8rem 1.1rem;
-        border-radius: 12px;
-        font-size: 0.95rem;
-        line-height: 1.5;
-        white-space: pre-wrap;
-    }
-    .bubble.user { background: #2b3a5e; color: #e9ebef; border-bottom-right-radius: 2px; }
-    .bubble.ai   { background: #1a1b20; color: #d0d4dc; border: 1px solid #2a2d3d; border-bottom-left-radius: 2px; }
-    .result-card  { background: #141414; border: 1px solid #212121; border-radius: 10px; padding: 1.1rem 1.4rem; margin-bottom: 0.9rem; }
-    .result-label { font-size: 0.68rem; font-weight: 700; color: #6b8cff; letter-spacing: 0.1em; text-transform: uppercase; margin-bottom: 0.55rem; }
-    .result-text  { font-size: 0.9rem; color: #c0c0c0; line-height: 1.7; white-space: pre-wrap; }
-    .saved-banner { background: #0d1a0d; border: 1px solid #1a3a1a; border-radius: 8px; padding: 0.6rem 1rem; color: #4caf50; font-size: 0.85rem; margin-bottom: 1.2rem; }
-</style> 
-""",
-    unsafe_allow_html=True,
-)
 
+# ---------------------------------------------------------------- helpers
 def init_session_state() -> None:
     if "messages" not in st.session_state:
         st.session_state.messages = []
+    if "journal_state" not in st.session_state:
+        st.session_state.journal_state = JournalState()
     if "phase" not in st.session_state:
         st.session_state.phase = "start"
-    if "feedback" not in st.session_state:
-        st.session_state.feedback = None
-    if "saved" not in st.session_state:
-        st.session_state.saved = False
+    if "report" not in st.session_state:
+        st.session_state.report = None
+    if "saved_reflection_id" not in st.session_state:
+        st.session_state.saved_reflection_id = None
+    if "submission_id" not in st.session_state:
+        st.session_state.submission_id = str(uuid.uuid4())
+    if "ready_to_wrap_up" not in st.session_state:
+        st.session_state.ready_to_wrap_up = False
+    if "pending_retry" not in st.session_state:
+        st.session_state.pending_retry = False
+    if "reflection_failed" not in st.session_state:
+        st.session_state.reflection_failed = False
+    if "error" not in st.session_state:
+        st.session_state.error = None
 
-def count_user_messages() -> int:
-    messages: list[Message] = st.session_state.messages
-    return sum(1 for message in messages if message["role"] == "user")
 
+def capacity_status(slot):
+    def show(seconds):
+        slot.info(f"Pluto is waiting for available AI capacity. Your conversation and journal state "
+                  f"are preserved. Checking capacity again within {seconds} seconds.")
+    return request_status(show, st.session_state.get("diagnostics"))
+
+
+def user_message_count() -> int:
+    return sum(1 for m in st.session_state.messages if m["role"] == "user")
+
+
+def scroll_to_latest() -> None:
+    """Keep the newest message in view."""
+    script = """<script>
+    const doc = window.parent.document;
+    const main = doc.querySelector('[data-testid="stMain"]') || doc.querySelector('section.main');
+    if (main) main.scrollTo({ top: main.scrollHeight });
+    </script>"""
+    if hasattr(st, "iframe"):
+        st.iframe(script, height=1)
+    else:
+        components.html(script, height=0)
+
+
+# ---------------------------------------------------------------- renderers
 def render_message(role: str, content: str) -> None:
     css = "user" if role == "user" else "ai"
-    safe_content = html.escape(content)
+    inner = "user-text" if role == "user" else "ai-text"
     st.markdown(
-        f'<div class="bubble-wrap {css}"><div class="bubble {css}">{safe_content}</div></div>',
+        f'<div class="msg {css}"><div class="{inner}">{esc(content)}</div></div>',
         unsafe_allow_html=True,
     )
 
-def render_result_card(label: str, text: str, extra_style: str = "") -> None:
+
+TYPING_DOTS = (
+    '<div class="typing" role="status" aria-label="Pluto is thinking">'
+    "<span></span><span></span><span></span></div>"
+)
+
+
+def render_context_pills() -> None:
+    """Show a minimal, non-intrusive summary of what Pluto has understood so far."""
+    state: JournalState = st.session_state.journal_state
+    pills: list[tuple[str, str]] = []
+    if state.completed_tasks:
+        pills.append(("sage", f"{len(state.completed_tasks)} done"))
+    if state.incomplete_tasks:
+        pills.append(("ice", f"{len(state.incomplete_tasks)} in progress"))
+    if state.blockers or state.distractions:
+        cnt = len(state.blockers) + len(state.distractions)
+        pills.append(("amber", f"{cnt} blocker/distraction"))
+    if state.priorities_tomorrow or state.commitments_made:
+        pills.append(("ice", "tomorrow planned"))
+    if state.day_type == "rest":
+        pills.append(("ice", "rest day"))
+
+    if pills:
+        html_pills = "".join(f'<span class="pill {tone}">{esc(lbl)}</span>' for tone, lbl in pills)
+        st.markdown(f'<div class="progress">{html_pills}</div>', unsafe_allow_html=True)
+    else:
+        st.markdown(
+            '<div class="progress"><span>Share how your day went — Pluto adapts as you talk</span></div>',
+            unsafe_allow_html=True,
+        )
+
+
+def render_notice(title: str, message: str) -> None:
     st.markdown(
-        f"""
-        <div class="result-card" style="{extra_style}">
-            <div class="result-label">{html.escape(label)}</div>
-            <div class="result-text">{html.escape(text)}</div>
-        </div>
-        """,
+        f'<div class="notice"><b>{esc(title)}</b><br>{esc(message)}</div>',
         unsafe_allow_html=True,
     )
 
-def add_user_message(final_text: str) -> None:
-    st.session_state.messages.append({"role": "user", "content": final_text})
-    if final_text.lower() in ("done", "generate", "summarize", "finish", "end"):
-        st.session_state.phase = "generating"
-        return
-    with st.spinner("Thinking..."):
-        reply = chat_reply(st.session_state.messages)
-    if reply == "[END_REFLECTION]":
-        # Stay in chat phase — just add a closing message and keep the input open
-        st.session_state.messages.append({
-            "role": "assistant",
-            "content": "That's everything I need. Go ahead and generate your reflection whenever you're ready."
-        })
-        st.session_state.phase = "chat"
-    elif reply:
-        st.session_state.messages.append({"role": "assistant", "content": reply})
 
-def render_sidebar() -> None:
-    with st.sidebar:
-        st.markdown('<div class="sidebar-logo">Pluto</div>', unsafe_allow_html=True)
-        st.markdown('<div class="sidebar-sub">Daily reflection</div>', unsafe_allow_html=True)
-        st.page_link("app.py", label="Reflection")
-        st.page_link("pages/history.py", label="History")
-        st.page_link("pages/insights.py", label="Insights")
-        st.markdown("---")
-        init_db()
-        count = len(get_all_reflections())
-        suffix = "s" if count != 1 else ""
-        st.markdown(f"<p>{count} reflection{suffix} saved</p>", unsafe_allow_html=True)
+def render_header() -> None:
+    today = date.today()
+    st.markdown('<div class="page-title">Daily reflection</div>', unsafe_allow_html=True)
+    st.markdown(
+        f'<div class="page-date">{today.strftime("%A")}, {today.day} {today.strftime("%B %Y")}</div>',
+        unsafe_allow_html=True,
+    )
+
+
+# ---------------------------------------------------------------- flow
+def process_latest_user_turn() -> None:
+    """Run the LangGraph turn on the current message history and handle failures gracefully."""
+    try:
+        with capacity_status(st.empty()):
+            turn_out, new_state, _ = run_chat_turn(
+                messages=st.session_state.messages,
+                journal_state=st.session_state.journal_state,
+            )
+        st.session_state.journal_state = new_state
+        st.session_state.pending_retry = False
+        st.session_state.error = None
+
+        if turn_out.intent == "explicit_finish" or new_state.turns_completed >= MAX_CONVERSATION_TURNS:
+            if turn_out.assistant_reply.strip():
+                st.session_state.messages.append(
+                    {"role": "assistant", "content": turn_out.assistant_reply.strip()}
+                )
+            st.session_state.phase = "generating"
+            return
+
+        if turn_out.assistant_reply.strip():
+            st.session_state.messages.append(
+                {"role": "assistant", "content": turn_out.assistant_reply.strip()}
+            )
+        if turn_out.intent != "out_of_scope":
+            st.session_state.ready_to_wrap_up = bool(turn_out.ready_to_wrap_up)
+
+    except Exception as exc:
+        st.session_state.pending_retry = True
+        st.session_state.ready_to_wrap_up = False
+        st.session_state.error = str(exc)
+
 
 def render_chat_phase() -> None:
+    at_turn_limit = st.session_state.journal_state.turns_completed >= MAX_CONVERSATION_TURNS
+    if at_turn_limit and not st.session_state.pending_retry and not st.session_state.reflection_failed:
+        st.session_state.phase = "generating"
+        st.rerun()
+
+    # Read input first so a new user message renders cleanly in order.
+    user_input = st.chat_input("Tell Pluto about your day, add a correction, or ask to wrap up...",
+                               disabled=st.session_state.pending_retry or at_turn_limit)
+    text = user_input.strip() if user_input else ""
+
+    render_context_pills()
+
+    open_commitments = get_open_commitments(limit=4)
+    if open_commitments and user_message_count() == 0:
+        with st.expander(f"Open commitments from earlier ({len(open_commitments)})", expanded=False):
+            for c in open_commitments:
+                extra = f" · carried over {c['postponed_count']}x" if c.get("postponed_count") else ""
+                st.markdown(
+                    f'<div class="commit-card"><div class="commit-text">{esc(c["text"])}</div>'
+                    f'<div class="commit-meta">{esc(c["source"].replace("_", " "))}{esc(extra)}</div></div>',
+                    unsafe_allow_html=True,
+                )
+
     for message in st.session_state.messages:
         render_message(message["role"], message["content"])
-    if count_user_messages() >= 3:
-        st.markdown("<br>", unsafe_allow_html=True)
-        if st.button("Generate Reflection", type="primary"):
+
+    error = st.session_state.error
+    if error:
+        render_notice("Couldn't reach Pluto right now.", error)
+
+    if st.session_state.reflection_failed:
+        col_retry_ref, col_dismiss = st.columns([2, 1])
+        if col_retry_ref.button("Retry reflection generation", type="primary"):
+            st.session_state.reflection_failed = False
+            st.session_state.error = None
             st.session_state.phase = "generating"
             st.rerun()
-            
-    placeholder = "Type your reply..."
-    user_input = st.chat_input(placeholder)
-    if user_input:
-        add_user_message(user_input.strip())
+        if col_dismiss.button("Keep chatting"):
+            st.session_state.reflection_failed = False
+            st.session_state.error = None
+            st.rerun()
+
+        if st.button("Use factual reflection from recorded state"):
+            st.session_state.report = factual_reflection(st.session_state.journal_state)
+            st.session_state.error = None
+            st.session_state.reflection_failed = False
+            st.session_state.phase = "result"
+            st.rerun()
+
+    if st.session_state.pending_retry:
+        col_retry, col_gen = st.columns([1, 2])
+        if col_retry.button("Retry last reply", type="primary"):
+            with st.spinner("Reconnecting..."):
+                process_latest_user_turn()
+            st.rerun()
+        if user_message_count() >= 1 and col_gen.button("Generate reflection anyway"):
+            st.session_state.pending_retry = False
+            st.session_state.reflection_failed = False
+            st.session_state.error = None
+            st.session_state.phase = "generating"
+            st.rerun()
+
+    if text and not at_turn_limit:
+        st.session_state.reflection_failed = False
+        # Guard against duplicate consecutive identical submissions on rapid reruns
+        last_msg = st.session_state.messages[-1] if st.session_state.messages else None
+        if not (last_msg and last_msg["role"] == "user" and last_msg["content"] == text):
+            st.session_state.messages.append({"role": "user", "content": text})
+            render_message("user", text)
+        typing_slot = st.empty()
+        typing_slot.markdown(f'<div class="msg ai">{TYPING_DOTS}</div>', unsafe_allow_html=True)
+        process_latest_user_turn()
         st.rerun()
+
+    if user_message_count() >= 1 and not st.session_state.pending_retry and not st.session_state.reflection_failed:
+        btn_type = "primary" if st.session_state.ready_to_wrap_up else "secondary"
+        btn_label = "Finish & generate reflection" if st.session_state.ready_to_wrap_up else "Finish reflection early"
+        if st.button(btn_label, type=btn_type):
+            st.session_state.phase = "generating"
+            st.rerun()
+
+    scroll_to_latest()
+
 
 def render_generating_phase() -> None:
     for message in st.session_state.messages:
         render_message(message["role"], message["content"])
-    st.markdown("<br>", unsafe_allow_html=True)
-    with st.spinner("Generating your reflection..."):
-        try:
-            feedback: ReflectionFeedback = generate_summary(st.session_state.messages)
-            st.session_state.feedback = feedback
-            st.session_state.phase = "result"
-        except Exception as exc:
-            st.error(f"Something went wrong: {exc}\n\nMake sure Ollama is running (`ollama serve`).")
-            st.session_state.phase = "chat"
+    status = st.empty()
+    status.markdown(
+        f'<div class="working">{TYPING_DOTS}<span>Synthesizing your reflection &amp; action plan</span></div>',
+        unsafe_allow_html=True,
+    )
+    scroll_to_latest()
+    try:
+        with capacity_status(status):
+            report = generate_reflection_report(
+                messages=st.session_state.messages,
+                journal_state=st.session_state.journal_state,
+                on_recovered_state=lambda state: setattr(st.session_state, "journal_state", state),
+            )
+        st.session_state.report = report
+        st.session_state.reflection_failed = False
+        st.session_state.error = None
+        st.session_state.phase = "result"
+    except Exception as exc:
+        st.session_state.reflection_failed = True
+        st.session_state.error = str(exc)
+        st.session_state.phase = "chat"
     st.rerun()
 
-def save_current_reflection(feedback: ReflectionFeedback) -> None:
-    if st.session_state.saved:
+
+def save_current_reflection(report: DailyReflectionReport) -> None:
+    if st.session_state.saved_reflection_id is not None:
         return
-    user_messages = [
-        message["content"]
-        for message in st.session_state.messages
-        if message["role"] == "user"
-    ]
-    save_reflection(
-        date=datetime.now().isoformat(),
-        responses={"conversation": "\n".join(user_messages)},
-        summary=feedback["summary"],
-        wins=feedback["wins"],
-        challenges=feedback["challenges"],
-        focus=feedback["focus"],
+    legacy = report_to_legacy_fields(report)
+    transcript = "\n\n".join(
+        f"{'You' if m['role'] == 'user' else 'Pluto'}: {m['content']}"
+        for m in st.session_state.messages
     )
-    st.session_state.saved = True
+    responses_payload = {
+        "conversation": transcript,
+        "messages": st.session_state.messages,
+        "state": st.session_state.journal_state.model_dump(),
+        "report": report.model_dump(),
+    }
+    ref_id, _ = save_reflection_with_memory(
+        date=datetime.now().isoformat(),
+        responses=responses_payload,
+        summary=legacy["summary"],
+        wins=legacy["wins"],
+        challenges=legacy["challenges"],
+        focus=legacy["focus"],
+        state=st.session_state.journal_state,
+        report=report,
+        submission_id=st.session_state.submission_id,
+    )
+    st.session_state.saved_reflection_id = ref_id
+
+
+def render_action_plan_card(items: list[ActionItem]) -> None:
+    if not items:
+        return
+    blocks = []
+    for item in items:
+        est = f'<span class="plan-est">{esc(item.estimated_duration)}</span>' if item.estimated_duration else ""
+        why = f'<div class="plan-why">{esc(item.rationale)}</div>' if item.rationale else ""
+        blocks.append(
+            f'<div class="plan-item">'
+            f'<div class="plan-action">{esc(item.action)}{est}</div>'
+            f"{why}</div>"
+        )
+    st.markdown(
+        '<div class="result focus">'
+        '<div class="result-label">Tomorrow\'s recommended action plan</div>'
+        f'<div class="result-text">{"".join(blocks)}</div></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def render_edit_form(report: DailyReflectionReport) -> None:
+    with st.form("edit_reflection_form"):
+        overview = st.text_area("Daily overview", value=report.daily_overview, height=100)
+        accomplishments_txt = st.text_area(
+            "Actual accomplishments (one per line)",
+            value="\n".join(report.actual_accomplishments),
+            height=90,
+        )
+        wip_txt = st.text_area(
+            "Work still in progress (one per line)",
+            value="\n".join(report.work_in_progress),
+            height=80,
+        )
+        challenges_txt = st.text_area(
+            "Challenges & distractions (one per line)",
+            value="\n".join(report.challenges_and_distractions),
+            height=80,
+        )
+        commitments_txt = st.text_area(
+            "Tomorrow's commitments (one per line)",
+            value="\n".join(report.commitments_to_track),
+            height=80,
+        )
+        saved_btn = st.form_submit_button("Save changes", type="primary")
+
+    if saved_btn:
+        def _lines(raw: str) -> list[str]:
+            return [ln.strip().lstrip("-• ").strip() for ln in raw.splitlines() if ln.strip()]
+
+        updated_report = report.model_copy(deep=True)
+        updated_report.daily_overview = overview.strip() or report.daily_overview
+        updated_report.actual_accomplishments = _lines(accomplishments_txt)
+        updated_report.work_in_progress = _lines(wip_txt)
+        updated_report.challenges_and_distractions = _lines(challenges_txt)
+        updated_report.commitments_to_track = _lines(commitments_txt)
+
+        if updated_report.commitments_to_track:
+            if not updated_report.tomorrow_action_plan:
+                updated_report.tomorrow_action_plan = [
+                    ActionItem(action=c, rationale="User-edited priority")
+                    for c in updated_report.commitments_to_track
+                ]
+        else:
+            updated_report.tomorrow_action_plan = []
+
+        # Reconcile session state with user edits so memory/commitments stay accurate
+        edited_state = st.session_state.journal_state.model_copy(deep=True)
+        edited_state.completed_tasks = list(updated_report.actual_accomplishments)
+        edited_state.incomplete_tasks = list(updated_report.work_in_progress)
+        edited_state.commitments_made = list(updated_report.commitments_to_track)
+        edited_state.priorities_tomorrow = list(updated_report.commitments_to_track)
+        # Keep matching existing distractions/blockers and add any newly edited items as challenges
+        kept_distractions = [
+            d for d in edited_state.distractions
+            if any(items_match(d, ch) for ch in updated_report.challenges_and_distractions)
+        ]
+        kept_blockers = [
+            b for b in edited_state.blockers
+            if any(items_match(b, ch) for ch in updated_report.challenges_and_distractions)
+        ]
+        for ch in updated_report.challenges_and_distractions:
+            if not any(items_match(ch, x) for x in kept_distractions + kept_blockers):
+                kept_blockers.append(ch)
+        edited_state.distractions = kept_distractions
+        edited_state.blockers = kept_blockers
+
+        st.session_state.journal_state = edited_state
+        st.session_state.report = updated_report
+        if st.session_state.saved_reflection_id is not None:
+            legacy = report_to_legacy_fields(updated_report)
+            transcript = "\n\n".join(
+                f"{'You' if m['role'] == 'user' else 'Pluto'}: {m['content']}"
+                for m in st.session_state.messages
+            )
+            update_reflection_with_memory(
+                reflection_id=st.session_state.saved_reflection_id,
+                summary=legacy["summary"],
+                wins=legacy["wins"],
+                challenges=legacy["challenges"],
+                focus=legacy["focus"],
+                responses={
+                    "conversation": transcript,
+                    "messages": st.session_state.messages,
+                    "state": edited_state.model_dump(),
+                    "report": updated_report.model_dump(),
+                },
+                state=edited_state,
+                report=updated_report,
+            )
+        st.rerun()
+
 
 def render_result_phase() -> None:
-    feedback: ReflectionFeedback | None = st.session_state.feedback
-    if not feedback:
+    report: DailyReflectionReport | None = st.session_state.report
+    if not report:
         return
-    save_current_reflection(feedback)
+    save_current_reflection(report)
+
+    answers = user_message_count()
+    st.markdown(
+        '<div class="status"><span class="status-dot"></span><span>Saved to memory &amp; history</span>'
+        f'<span class="status-meta">Based on {answers} message{"s" if answers != 1 else ""}</span></div>',
+        unsafe_allow_html=True,
+    )
+
+    render_result_card("Daily overview", report.daily_overview, kind="summary")
+
+    if report.actual_accomplishments or report.work_in_progress:
+        col_left, col_right = st.columns(2, gap="large")
+        with col_left:
+            render_bullets_card("Actual accomplishments", report.actual_accomplishments, tone="sage")
+        with col_right:
+            render_bullets_card("Work still in progress", report.work_in_progress, tone="ice")
+
+    render_bullets_card("Challenges & distractions", report.challenges_and_distractions, tone="amber")
+    render_bullets_card("Previous commitment review", report.previous_commitment_review, tone="ice")
+    render_bullets_card("Recorded time", report.time_spent, tone="ice")
+    render_bullets_card("Lessons learned", report.lessons_learned, tone="sage")
+    render_bullets_card("Observations", report.important_observations, tone="amber")
+
+    if report.tomorrow_action_plan:
+        render_action_plan_card(report.tomorrow_action_plan)
+    elif report.commitments_to_track:
+        render_bullets_card("Tomorrow's commitments", report.commitments_to_track, tone="ice")
+
+    with st.expander("Edit or correct reflection", expanded=False):
+        render_edit_form(report)
+
     with st.expander("View conversation", expanded=False):
         for message in st.session_state.messages:
             render_message(message["role"], message["content"])
+
     st.markdown("<br>", unsafe_allow_html=True)
-    st.metric("Messages Shared", count_user_messages())
-    st.markdown("<br>", unsafe_allow_html=True)
-    st.markdown('<div class="saved-banner">Reflection saved</div>', unsafe_allow_html=True)
-    render_result_card("Daily Summary", feedback["summary"])
-    first_column, second_column = st.columns(2)
-    with first_column:
-        render_result_card("Wins", feedback["wins"])
-    with second_column:
-        render_result_card("Challenges", feedback["challenges"])
-    render_result_card("Tomorrow's Focus", feedback["focus"], "border-left: 3px solid #6b8cff;")
-    st.markdown("<br>", unsafe_allow_html=True)
-    if st.button("Start a new reflection"):
-        for key in ["messages", "phase", "feedback", "saved"]:
+    if st.button("Start a new reflection", type="primary"):
+        for key in [
+            "diagnostics",
+            "messages",
+            "journal_state",
+            "phase",
+            "report",
+            "saved_reflection_id",
+            "submission_id",
+            "ready_to_wrap_up",
+            "pending_retry",
+            "reflection_failed",
+            "error",
+        ]:
             if key in st.session_state:
                 del st.session_state[key]
         st.rerun()
 
+
+# ---------------------------------------------------------------- page
+init_db()
 render_sidebar()
 init_session_state()
-
-st.markdown('<div class="page-title">Daily Reflection</div>', unsafe_allow_html=True)
-st.markdown(
-    f'<div class="page-date">{date.today().strftime("%A, %B %d, %Y")}</div>',
-    unsafe_allow_html=True,
-)
+if os.getenv("PLUTO_DIAGNOSTICS", "").lower() in ("1", "true", "yes"):
+    if "diagnostics" not in st.session_state:
+        st.session_state.diagnostics = DiagnosticsTracker()
+    with st.sidebar.expander("AI usage for this reflection"):
+        st.json(st.session_state.diagnostics.snapshot().model_dump())
+render_header()
 
 if st.session_state.phase == "start":
-    opening = "What did you work on today?"
+    opening = generate_opening_message()
     st.session_state.messages.append({"role": "assistant", "content": opening})
     st.session_state.phase = "chat"
     st.rerun()

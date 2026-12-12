@@ -1,190 +1,259 @@
 """
-pages/history.py — The History page.
-
-Shows all past reflections in reverse chronological order.
-Each entry is displayed in a collapsible expander for clean browsing.
+pages/history.py - Reflection History, Open Commitments, and Goals Tracker.
 """
+from __future__ import annotations
+
+import os
+import sys
+from datetime import datetime
 
 import streamlit as st
-import sys
-import os
 
-# Add the parent directory to path so we can import database.py
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from database import get_all_reflections, init_db, delete_reflection
-
-# ── Page config ───────────────────────────────────────────────────────────────
-
-st.set_page_config(
-    page_title="History · Pluto",
-    page_icon="📋",
-    layout="wide",
+from database import (
+    add_commitment,
+    delete_commitment,
+    delete_reflection,
+    get_all_commitments,
+    get_all_reflections,
+    init_db,
+    update_commitment_status,
+    update_reflection_with_memory,
+    upsert_memory_item,
+)
+from models import DailyReflectionReport, JournalState, items_match
+from theme import (
+    esc,
+    inject_theme,
+    render_bullets_card,
+    render_result_card,
+    render_sidebar,
 )
 
-# ── Minimal dark styling ──────────────────────────────────────────────────────
+st.set_page_config(
+    page_title="History & Commitments - Pluto",
+    layout="centered",
+    initial_sidebar_state="expanded",
+)
+inject_theme()
+render_sidebar()
 
-st.markdown("""
-<style>
-    .stApp { background-color: #0f0f0f; }
-
-    .page-title {
-        font-size: 1.6rem;
-        font-weight: 600;
-        color: #e8e8e8;
-        margin-bottom: 0.25rem;
-        letter-spacing: -0.02em;
-    }
-    .page-subtitle {
-        font-size: 0.9rem;
-        color: #555;
-        margin-bottom: 2rem;
-    }
-
-    /* Card container for each reflection */
-    .ref-card {
-        background: #161616;
-        border: 1px solid #242424;
-        border-radius: 10px;
-        padding: 1.25rem 1.5rem;
-        margin-bottom: 1rem;
-    }
-    .ref-date {
-        font-size: 0.78rem;
-        color: #888;
-        font-weight: 500;
-        letter-spacing: 0.04em;
-        text-transform: uppercase;
-        margin-bottom: 0.5rem;
-    }
-    .ref-summary {
-        font-size: 0.95rem;
-        color: #ccc;
-        line-height: 1.6;
-        margin-bottom: 1rem;
-    }
-
-    /* Section label inside expanded view */
-    .section-label {
-        font-size: 0.72rem;
-        font-weight: 600;
-        color: #6b8cff;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        margin-top: 1rem;
-        margin-bottom: 0.35rem;
-    }
-    .section-content {
-        font-size: 0.9rem;
-        color: #aaa;
-        line-height: 1.65;
-    }
-
-    /* Answers from the user */
-    .answer-label {
-        font-size: 0.72rem;
-        color: #555;
-        font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.06em;
-        margin-top: 0.8rem;
-        margin-bottom: 0.2rem;
-    }
-    .answer-text {
-        font-size: 0.88rem;
-        color: #888;
-        line-height: 1.5;
-        font-style: italic;
-    }
-
-    .empty-state {
-        text-align: center;
-        padding: 4rem 2rem;
-        color: #444;
-    }
-    .empty-icon {
-        font-size: 2.5rem;
-        margin-bottom: 1rem;
-    }
-    .empty-text {
-        font-size: 1rem;
-        color: #555;
-    }
-    .empty-hint {
-        font-size: 0.85rem;
-        color: #3a3a3a;
-        margin-top: 0.4rem;
-    }
-
-    /* Override streamlit expander styling */
-    .streamlit-expanderHeader {
-        background: #1a1a1a !important;
-        border-radius: 6px !important;
-        color: #aaa !important;
-        font-size: 0.82rem !important;
-    }
-</style>
-""", unsafe_allow_html=True)
-
-# ── Main content ──────────────────────────────────────────────────────────────
-
-st.markdown('<div class="page-title">Reflection History</div>', unsafe_allow_html=True)
-st.markdown('<div class="page-subtitle">A record of your daily reflections</div>', unsafe_allow_html=True)
-
-# Ensure the database table exists
 init_db()
-
 reflections = get_all_reflections()
+all_commitments = get_all_commitments()
+open_commitments = [c for c in all_commitments if c["status"] in ("pending", "postponed", "partial")]
+total = len(reflections)
+
+st.markdown('<div class="page-title">History &amp; commitments</div>', unsafe_allow_html=True)
+subtitle = (
+    f"{total} reflection{'s' if total != 1 else ''} · {len(open_commitments)} open commitment{'s' if len(open_commitments) != 1 else ''}"
+    if (total or open_commitments)
+    else "Your reflections and commitments will collect here"
+)
+st.markdown(f'<div class="page-sub">{subtitle}</div>', unsafe_allow_html=True)
+
+# ── Open commitments & goals ─────────────────────────────────────────────────
+with st.expander(f"Active commitments & goals ({len(open_commitments)})", expanded=bool(open_commitments)):
+    if open_commitments:
+        for c in open_commitments:
+            src = "User commitment" if c["source"] == "user_commitment" else "Unfinished task"
+            postponed = f" · postponed {c['postponed_count']}x" if c.get("postponed_count") else ""
+            st.markdown(
+                f'<div class="commit-card"><div class="commit-text">{esc(c["text"])}</div>'
+                f'<div class="commit-meta">{esc(src)} · {esc(c["status"])}{esc(postponed)}</div></div>',
+                unsafe_allow_html=True,
+            )
+            b1, b2, b3, b4 = st.columns([1, 1, 1, 1])
+            if b1.button("Done", key=f"c_done_{c['id']}"):
+                update_commitment_status(c["id"], "completed")
+                st.rerun()
+            if b2.button("Postpone", key=f"c_post_{c['id']}"):
+                update_commitment_status(c["id"], "postponed")
+                st.rerun()
+            if b3.button("Drop", key=f"c_drop_{c['id']}"):
+                update_commitment_status(c["id"], "dropped")
+                st.rerun()
+            if b4.button("Delete", key=f"c_del_{c['id']}"):
+                delete_commitment(c["id"])
+                st.rerun()
+    else:
+        st.caption("No open commitments right now.")
+
+    with st.form("add_commitment_form", clear_on_submit=True):
+        c_col, g_col = st.columns([3, 1])
+        new_text = c_col.text_input("Add a commitment or goal", placeholder="e.g., Finish ML classifier before tutorials")
+        kind_choice = g_col.selectbox("Type", ["Commitment", "Goal"])
+        if st.form_submit_button("Add"):
+            cleaned = new_text.strip()
+            if cleaned:
+                if kind_choice == "Goal":
+                    upsert_memory_item("goal", cleaned, source="user_commitment")
+                add_commitment(cleaned, source="user_commitment")
+                st.rerun()
 
 if not reflections:
-    # Show a friendly empty state
-    st.markdown("""
-    <div class="empty-state">
-        <div class="empty-icon">📭</div>
-        <div class="empty-text">No reflections yet</div>
-        <div class="empty-hint">Complete your first daily reflection to see it here.</div>
-    </div>
-    """, unsafe_allow_html=True)
-else:
-    st.markdown(f"**{len(reflections)}** reflection{'s' if len(reflections) != 1 else ''} saved")
-    st.markdown("---")
+    st.markdown(
+        '<div class="empty"><div class="empty-title">No reflections yet</div>'
+        '<div class="empty-hint">Finish your first daily reflection and it will show up here.</div></div>',
+        unsafe_allow_html=True,
+    )
+    st.page_link("app.py", label="Start a reflection")
+    st.stop()
 
-    for r in reflections:
-        # Build a readable date label (e.g. "June 21, 2025")
-        try:
-            from datetime import datetime
-            dt = datetime.fromisoformat(r["date"])
-            label = dt.strftime("%B %d, %Y • %I:%M %p")
-        except Exception:
-            label = r["date"]
 
-        # Each reflection gets its own card-style expander
-        with st.expander(f"📅  {label}", expanded=False):
+def parse_date(raw: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(raw)
+    except Exception:
+        return None
 
-            # AI-generated summary at the top
-            st.markdown('<div class="section-label">Summary</div>', unsafe_allow_html=True)
-            st.markdown(f'<div class="section-content">{r["summary"]}</div>', unsafe_allow_html=True)
 
-            col1, col2 = st.columns(2)
+current_month = None
+for r in reflections:
+    dt = parse_date(r["date"])
+    if dt:
+        month = dt.strftime("%B %Y")
+        label = f"{dt.strftime('%A')}, {dt.day} {dt.strftime('%B')}, {dt.strftime('%I:%M %p').lstrip('0').lower()}"
+    else:
+        month, label = "Undated", str(r["date"])
 
+    is_first = month != current_month
+    if is_first:
+        st.markdown(f'<div class="month">{esc(month)}</div>', unsafe_allow_html=True)
+        current_month = month
+
+    st.markdown(
+        f'<div class="entry{" first" if is_first else ""}">'
+        f'<div class="entry-date">{esc(label)}</div>'
+        f'<div class="entry-summary">{esc(r["summary"])}</div></div>',
+        unsafe_allow_html=True,
+    )
+
+    confirm_key = f"confirm_delete_{r['id']}"
+    edit_key = f"edit_entry_{r['id']}"
+    confirming = bool(st.session_state.get(confirm_key))
+    editing = bool(st.session_state.get(edit_key))
+
+    with st.expander("Details, action plan & conversation", expanded=(confirming or editing)):
+        resp = r.get("responses", {})
+        rep = resp.get("report") if isinstance(resp, dict) else None
+
+        if editing:
+            with st.form(f"edit_hist_form_{r['id']}"):
+                new_sum = st.text_area("Summary", value=r["summary"], height=90)
+                new_wins = st.text_area("Accomplishments", value=r["wins"], height=80)
+                new_chal = st.text_area("Challenges & in progress", value=r["challenges"], height=80)
+                new_focus = st.text_area("Tomorrow's plan / focus", value=r["focus"], height=80)
+                s_col, c_col = st.columns([1, 1])
+                if s_col.form_submit_button("Save", type="primary"):
+                    def _hist_lines(raw: str) -> list[str]:
+                        return [ln.strip().lstrip("-• ").strip() for ln in raw.splitlines() if ln.strip()]
+
+                    updated_resp = dict(resp) if isinstance(resp, dict) else {}
+                    edited_report = None
+                    edited_state = None
+                    if isinstance(updated_resp.get("report"), dict):
+                        updated_rep = dict(updated_resp["report"])
+                        updated_rep["daily_overview"] = new_sum.strip() or r["summary"]
+                        updated_rep["actual_accomplishments"] = _hist_lines(new_wins)
+                        chal_lines = _hist_lines(new_chal)
+                        updated_rep["work_in_progress"] = [
+                            ln.removeprefix("In progress:").strip()
+                            for ln in chal_lines
+                            if ln.lower().startswith("in progress:")
+                        ]
+                        updated_rep["challenges_and_distractions"] = [
+                            ln for ln in chal_lines
+                            if not ln.lower().startswith("in progress:")
+                        ]
+                        updated_rep["commitments_to_track"] = _hist_lines(new_focus)
+                        updated_resp["report"] = updated_rep
+                        edited_report = DailyReflectionReport.model_validate(updated_rep)
+
+                        if isinstance(updated_resp.get("state"), dict):
+                            edited_state = JournalState.model_validate(updated_resp["state"])
+                            edited_state.completed_tasks = list(edited_report.actual_accomplishments)
+                            edited_state.incomplete_tasks = list(edited_report.work_in_progress)
+                            edited_state.commitments_made = list(edited_report.commitments_to_track)
+                            edited_state.priorities_tomorrow = list(edited_report.commitments_to_track)
+                            kept_d = [
+                                d for d in edited_state.distractions
+                                if any(items_match(d, ch) for ch in edited_report.challenges_and_distractions)
+                            ]
+                            kept_b = [
+                                b for b in edited_state.blockers
+                                if any(items_match(b, ch) for ch in edited_report.challenges_and_distractions)
+                            ]
+                            for ch in edited_report.challenges_and_distractions:
+                                if not any(items_match(ch, x) for x in kept_d + kept_b):
+                                    kept_b.append(ch)
+                            edited_state.distractions = kept_d
+                            edited_state.blockers = kept_b
+                            updated_resp["state"] = edited_state.model_dump()
+
+                    update_reflection_with_memory(
+                        reflection_id=r["id"],
+                        summary=new_sum.strip() or r["summary"],
+                        wins=new_wins.strip() or r["wins"],
+                        challenges=new_chal.strip() or r["challenges"],
+                        focus=new_focus.strip() or r["focus"],
+                        responses=updated_resp,
+                        state=edited_state,
+                        report=edited_report,
+                    )
+                    st.session_state.pop(edit_key, None)
+                    st.rerun()
+                if c_col.form_submit_button("Cancel"):
+                    st.session_state.pop(edit_key, None)
+                    st.rerun()
+        elif isinstance(rep, dict):
+            col1, col2 = st.columns(2, gap="large")
             with col1:
-                st.markdown('<div class="section-label">Wins</div>', unsafe_allow_html=True)
-                st.markdown(f'<div class="section-content">{r["wins"]}</div>', unsafe_allow_html=True)
-
-                st.markdown('<div class="section-label">Tomorrow\'s Focus</div>', unsafe_allow_html=True)
-                st.markdown(f'<div class="section-content">{r["focus"]}</div>', unsafe_allow_html=True)
-
+                if rep.get("actual_accomplishments"):
+                    render_bullets_card("Actual accomplishments", rep["actual_accomplishments"], tone="sage")
             with col2:
-                st.markdown('<div class="section-label">Challenges</div>', unsafe_allow_html=True)
-                st.markdown(f'<div class="section-content">{r["challenges"]}</div>', unsafe_allow_html=True)
+                if rep.get("work_in_progress"):
+                    render_bullets_card("Work still in progress", rep["work_in_progress"], tone="ice")
+            if rep.get("challenges_and_distractions"):
+                render_bullets_card("Challenges & distractions", rep["challenges_and_distractions"], tone="amber")
+            if rep.get("previous_commitment_review"):
+                render_bullets_card("Commitment review", rep["previous_commitment_review"], tone="ice")
+            if rep.get("important_observations"):
+                render_bullets_card("Observations", rep["important_observations"], tone="amber")
+            if r.get("focus"):
+                render_result_card("Tomorrow's plan", r["focus"], kind="focus")
+        else:
+            wins_col, challenges_col = st.columns(2, gap="large")
+            with wins_col:
+                render_result_card("Wins", r["wins"], tone="sage")
+            with challenges_col:
+                render_result_card("Challenges", r["challenges"], tone="amber")
+            render_result_card("Tomorrow's focus", r["focus"], kind="focus")
 
-            # Show the raw conversation the user had
-            st.markdown("---")
-            st.markdown('<div class="section-label">Your Responses</div>', unsafe_allow_html=True)
-            resp = r["responses"]
-            conversation = resp.get("conversation", "—")
-            st.markdown(f'<div class="answer-text">{conversation}</div>', unsafe_allow_html=True)
+        conversation = resp.get("conversation", "—") if isinstance(resp, dict) else "—"
+        st.markdown(
+            f'<div class="answers"><div class="result-label">Conversation</div>{esc(conversation)}</div>',
+            unsafe_allow_html=True,
+        )
 
-            st.markdown("<br>", unsafe_allow_html=True)
-            if st.button("🗑️ Delete this entry", key=f"delete_{r['id']}"):
-                delete_reflection(r['id'])
+        if confirming:
+            st.markdown(
+                '<div class="notice"><b>Delete this reflection?</b><br>This can\'t be undone.</div>',
+                unsafe_allow_html=True,
+            )
+            yes_col, no_col, _ = st.columns([1, 1, 3])
+            if yes_col.button("Delete", key=f"yes_{r['id']}"):
+                delete_reflection(r["id"])
+                st.session_state.pop(confirm_key, None)
+                st.rerun()
+            if no_col.button("Cancel", key=f"no_{r['id']}"):
+                st.session_state.pop(confirm_key, None)
+                st.rerun()
+        elif not editing:
+            b_edit, b_del, _ = st.columns([1, 1, 3])
+            if b_edit.button("Edit entry", key=f"edit_{r['id']}"):
+                st.session_state[edit_key] = True
+                st.rerun()
+            if b_del.button("Delete entry", key=f"delete_{r['id']}"):
+                st.session_state[confirm_key] = True
                 st.rerun()

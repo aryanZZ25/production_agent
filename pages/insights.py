@@ -1,264 +1,174 @@
 """
-pages/insights.py — The Insights page.
-
-Fetches all stored reflections and uses the AI to identify patterns:
-  - Common challenges
-  - Common achievements
-  - Recurring goals
-  - Personalized recommendations
+pages/insights.py - Deterministic Analytics + Grounded AI Historical Insights.
 """
+from __future__ import annotations
+
+import os
+import sys
 
 import streamlit as st
-import sys
-import os
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from database import get_all_reflections, init_db
-from llm import generate_insights
-
-# ── Page config ───────────────────────────────────────────────────────────────
-
-st.set_page_config(
-    page_title="Insights · Pluto",
-    page_icon="📈",
-    layout="wide",
+from analytics import compute_analytics
+from database import deactivate_memory_item, get_all_reflections, init_db
+from llm import generate_historical_insights, request_status
+from models import InsightsSynthesis
+from theme import (
+    esc,
+    inject_theme,
+    render_bullets_card,
+    render_result_card,
+    render_sidebar,
 )
 
-# ── Styling ───────────────────────────────────────────────────────────────────
-
-st.markdown("""
-<style>
-    .stApp { background-color: #0f0f0f; }
-
-    .page-title {
-        font-size: 1.6rem;
-        font-weight: 600;
-        color: #e8e8e8;
-        letter-spacing: -0.02em;
-        margin-bottom: 0.25rem;
-    }
-    .page-subtitle {
-        font-size: 0.9rem;
-        color: #555;
-        margin-bottom: 2rem;
-    }
-
-    /* Individual insight section cards */
-    .insight-card {
-        background: #141414;
-        border: 1px solid #222;
-        border-radius: 10px;
-        padding: 1.25rem 1.5rem;
-        margin-bottom: 0.85rem;
-    }
-    .insight-card.recommendations {
-        border-left: 3px solid #6b8cff;
-    }
-    .insight-label {
-        font-size: 0.7rem;
-        font-weight: 700;
-        color: #6b8cff;
-        letter-spacing: 0.1em;
-        text-transform: uppercase;
-        margin-bottom: 0.6rem;
-    }
-    .insight-body {
-        font-size: 0.9rem;
-        color: #bbb;
-        line-height: 1.75;
-        white-space: pre-wrap;
-    }
-
-    /* Stats row at the top */
-    .stat-card {
-        background: #161616;
-        border: 1px solid #222;
-        border-radius: 8px;
-        padding: 1rem 1.25rem;
-        text-align: center;
-    }
-    .stat-number {
-        font-size: 1.8rem;
-        font-weight: 700;
-        color: #6b8cff;
-        letter-spacing: -0.03em;
-    }
-    .stat-label {
-        font-size: 0.75rem;
-        color: #555;
-        text-transform: uppercase;
-        letter-spacing: 0.06em;
-        margin-top: 0.2rem;
-    }
-
-    /* Generate button */
-    .stButton > button {
-        background: #6b8cff !important;
-        color: #fff !important;
-        border: none !important;
-        border-radius: 7px !important;
-        padding: 0.55rem 1.6rem !important;
-        font-weight: 500 !important;
-        font-size: 0.9rem !important;
-        transition: opacity 0.15s !important;
-    }
-    .stButton > button:hover {
-        opacity: 0.85 !important;
-    }
-
-    .not-enough {
-        background: #161616;
-        border: 1px solid #222;
-        border-radius: 10px;
-        padding: 2.5rem;
-        text-align: center;
-        color: #555;
-        font-size: 0.9rem;
-    }
-    .not-enough span {
-        display: block;
-        font-size: 2rem;
-        margin-bottom: 0.75rem;
-    }
-</style>
-""", unsafe_allow_html=True)
-
-# ── Main content ──────────────────────────────────────────────────────────────
-
-st.markdown('<div class="page-title">Insights</div>', unsafe_allow_html=True)
-st.markdown('<div class="page-subtitle">Patterns and recommendations based on your reflection history</div>', unsafe_allow_html=True)
+st.set_page_config(
+    page_title="Insights - Pluto",
+    layout="centered",
+    initial_sidebar_state="expanded",
+)
+inject_theme()
+render_sidebar()
 
 init_db()
 reflections = get_all_reflections()
-count = len(reflections)
+analytics = compute_analytics()
+count = analytics["total_reflections"]
 
-# ── Stats strip ───────────────────────────────────────────────────────────────
+st.markdown('<div class="page-title">Insights</div>', unsafe_allow_html=True)
+st.markdown(
+    '<div class="page-sub">Measured habits, commitment trends, and grounded weekly reviews</div>',
+    unsafe_allow_html=True,
+)
 
-col1, col2, col3 = st.columns(3)
+# ── Deterministic Stats ───────────────────────────────────────────────────────
+c_stats = analytics["commitment_stats"]
+rate_str = f"{c_stats['completion_rate']}%" if c_stats["completion_rate"] is not None else "—"
+rate_sub = (
+    c_stats["resolved_denominator"]
+    if c_stats["resolved"] > 0
+    else c_stats["overall_denominator"]
+)
 
-with col1:
-    st.markdown(f"""
-    <div class="stat-card">
-        <div class="stat-number">{count}</div>
-        <div class="stat-label">Total Reflections</div>
-    </div>""", unsafe_allow_html=True)
+st.markdown(
+    '<div class="stats">'
+    f'<div class="stat"><div class="stat-number">{count}</div><div class="stat-label">Reflections ({analytics["unique_days_tracked"]} distinct days)</div></div>'
+    f'<div class="stat"><div class="stat-number">{analytics["current_streak"]}</div><div class="stat-label">Day streak (best {analytics["longest_streak"]})</div></div>'
+    f'<div class="stat"><div class="stat-number">{esc(rate_str)}</div><div class="stat-label">Commitments completed ({esc(rate_sub)})</div></div>'
+    "</div>",
+    unsafe_allow_html=True,
+)
 
-with col2:
-    # Days since first reflection
-    if count > 0:
-        from datetime import datetime
+# ── Deterministic Pattern Cards (always grounded in DB counts) ────────────────
+if count > 0 or c_stats["total"] > 0:
+    consistency_items = [
+        f"Reflection consistency: {analytics['last_7_days']} active day(s) in last 7 days vs {analytics['prev_7_days']} in prior 7 days.",
+    ]
+    if c_stats["total"] > 0:
+        consistency_items.append(
+            f"User commitment execution ({c_stats['overall_denominator']}): "
+            f"{c_stats['completed']} completed, {c_stats['partial']} partial, "
+            f"{c_stats['postponed']} postponed, {c_stats['pending']} pending, {c_stats['dropped']} dropped."
+        )
+    if c_stats["open_incomplete_tasks"] > 0:
+        consistency_items.append(f"Carry-over unfinished tasks currently open: {c_stats['open_incomplete_tasks']}.")
+    if analytics["rest_days"] > 0:
+        consistency_items.append(f"Pure rest/off days logged: {analytics['rest_days']} distinct day(s).")
+    render_bullets_card("Consistency vs execution", consistency_items, tone="ice")
+
+if analytics["repeatedly_postponed"]:
+    postponed_items = [
+        f"{c['text']} (postponed {c['postponed_count']}x, status: {c['status']})"
+        for c in analytics["repeatedly_postponed"]
+    ]
+    render_bullets_card("Repeatedly postponed tasks (2+x)", postponed_items, tone="amber")
+
+col_d, col_c = st.columns(2, gap="large")
+with col_d:
+    d_list = analytics["recurring_distractions"] or analytics["all_distractions"]
+    if d_list:
+        label = "Multi-day recurring distractions" if analytics["recurring_distractions"] else "Distractions logged"
+        render_bullets_card(
+            label,
+            [f"{d['content']} ({d.get('distinct_days', 1)} day(s))" for d in d_list],
+            tone="amber",
+        )
+with col_c:
+    ch_list = analytics["recurring_challenges"] or analytics["all_challenges"]
+    if ch_list:
+        label = "Multi-day recurring challenges" if analytics["recurring_challenges"] else "Challenges logged"
+        render_bullets_card(
+            label,
+            [f"{c['content']} ({c.get('distinct_days', 1)} day(s))" for c in ch_list],
+            tone="amber",
+        )
+
+if analytics["active_projects"] or analytics["active_goals"]:
+    with st.expander("Tracked projects & goals", expanded=False):
+        for item in analytics["active_goals"] + analytics["active_projects"]:
+            p_col, btn_col = st.columns([5, 1])
+            p_col.markdown(
+                f"- **{item['kind'].title()}:** {item['content']} *(logged on {item.get('distinct_days', 1)} day(s))*"
+            )
+            if btn_col.button("Archive", key=f"arch_{item['id']}"):
+                deactivate_memory_item(item["id"])
+                st.rerun()
+
+# ── Gate for LLM Weekly Review ────────────────────────────────────────────────
+if not analytics["has_sufficient_data"]:
+    days_cnt = analytics["unique_days_tracked"]
+    pips = "".join(f'<span class="pip{" on" if i < days_cnt else ""}"></span>' for i in range(2))
+    st.markdown(
+        '<div class="empty"><div class="empty-title">Not enough distinct days yet</div>'
+        f'<div class="empty-hint">Pluto needs reflections from at least 2 distinct calendar days to identify multi-day patterns without guessing. '
+        f"You have {count} reflection(s) across {days_cnt} day(s).</div>"
+        f'<div class="pips" aria-hidden="true">{pips}</div></div>',
+        unsafe_allow_html=True,
+    )
+    st.page_link("app.py", label="Start a reflection")
+    st.stop()
+
+# ── AI Weekly / Historical Review ─────────────────────────────────────────────
+st.markdown(
+    '<div class="lede">Pluto synthesizes your last 10 reflections together with the deterministic stats above.</div>',
+    unsafe_allow_html=True,
+)
+
+if st.button("Generate weekly review", type="primary"):
+    with st.spinner("Analyzing patterns across your stored reflections..."):
         try:
-            first_date = datetime.fromisoformat(reflections[-1]["date"])
-            days = (datetime.today() - first_date).days + 1
-        except Exception:
-            days = "—"
-    else:
-        days = 0
-    st.markdown(f"""
-    <div class="stat-card">
-        <div class="stat-number">{days}</div>
-        <div class="stat-label">Days Tracked</div>
-    </div>""", unsafe_allow_html=True)
+            slot = st.empty()
+            with request_status(lambda seconds: slot.info(f"Waiting for AI capacity. Rechecking within {seconds} seconds.")):
+                st.session_state["insights_synthesis"] = generate_historical_insights(
+                    analytics=analytics,
+                    reflections=reflections,
+                )
+        except Exception as exc:
+            st.markdown(
+                f'<div class="notice"><b>Couldn\'t generate insights.</b><br>{esc(str(exc))}</div>',
+                unsafe_allow_html=True,
+            )
 
-with col3:
-    # Simple streak: count consecutive days from today
-    streak = 0
-    if count > 0:
-        from datetime import datetime, timedelta
-        dates = set()
-        for r in reflections:
-            try:
-                dates.add(datetime.fromisoformat(r["date"]).date())
-            except Exception:
-                pass
-        check = datetime.today().date()
-        while check in dates:
-            streak += 1
-            check -= timedelta(days=1)
+synthesis: InsightsSynthesis | None = st.session_state.get("insights_synthesis")
+if synthesis:
+    st.markdown("<br>", unsafe_allow_html=True)
+    render_result_card("Weekly synthesis", synthesis.executive_summary, kind="summary")
 
-    st.markdown(f"""
-    <div class="stat-card">
-        <div class="stat-number">{streak}</div>
-        <div class="stat-label">Day Streak</div>
-    </div>""", unsafe_allow_html=True)
+    left, right = st.columns(2, gap="large")
+    with left:
+        render_bullets_card("Goal & completion trends", synthesis.goal_and_completion_trends, tone="sage")
+    with right:
+        render_bullets_card("Recurring bottlenecks", synthesis.recurring_bottlenecks, tone="amber")
 
-st.markdown("<br>", unsafe_allow_html=True)
+    render_bullets_card("Postponed task patterns", synthesis.postponed_patterns, tone="amber")
+    render_bullets_card("Distraction & habit shifts", synthesis.distraction_and_habit_shifts, tone="ice")
 
-# ── Minimum reflections gate ──────────────────────────────────────────────────
+    if synthesis.weekly_improvements:
+        render_result_card(
+            "Actionable weekly improvements",
+            "\n".join(f"- {item}" for item in synthesis.weekly_improvements),
+            kind="focus",
+        )
 
-MIN_REFLECTIONS = 2  # Need at least a couple to find patterns
-
-if count < MIN_REFLECTIONS:
-    st.markdown(f"""
-    <div class="not-enough">
-        <span>🔍</span>
-        You need at least {MIN_REFLECTIONS} reflections to generate insights.<br>
-        You have {count} so far — keep reflecting daily!
-    </div>
-    """, unsafe_allow_html=True)
-
-else:
-    # ── Insights generator ────────────────────────────────────────────────────
-
-    st.markdown("**Analyze your last 10 reflections to surface patterns and recommendations.**")
-    st.markdown("")
-
-    if st.button("Generate Insights", use_container_width=False):
-        with st.spinner("Analyzing your reflections…"):
-            try:
-                insights_text = generate_insights(reflections)
-                # Store in session state so it persists without re-running the LLM
-                st.session_state["insights"] = insights_text
-            except Exception as e:
-                st.error(f"Could not generate insights: {e}")
-
-    # Show cached insights if available
-    if "insights" in st.session_state:
-        st.markdown("<br>", unsafe_allow_html=True)
-
-        raw = st.session_state["insights"]
-
-        # ── Parse the four sections out of the AI's plain-text output ──
-        # The LLM is prompted to use these exact headers, so we split on them.
-        SECTIONS = [
-            ("COMMON CHALLENGES",       "Common Challenges",        ""),
-            ("COMMON ACHIEVEMENTS",     "Common Achievements",      ""),
-            ("RECURRING GOALS",         "Recurring Goals",          ""),
-            ("PERSONALIZED RECOMMENDATIONS", "Recommendations",     "recommendations"),
-        ]
-
-        def extract_section(text: str, header: str, next_headers: list[str]) -> str:
-            """Pull text between `header:` and the next known header."""
-            start_marker = header + ":"
-            start = text.find(start_marker)
-            if start == -1:
-                return ""
-            start += len(start_marker)
-            end = len(text)
-            for nxt in next_headers:
-                pos = text.find(nxt + ":", start)
-                if pos != -1:
-                    end = min(end, pos)
-            return text[start:end].strip()
-
-        all_headers = [s[0] for s in SECTIONS]
-
-        for header, display_label, extra_class in SECTIONS:
-            other_headers = [h for h in all_headers if h != header]
-            body = extract_section(raw, header, other_headers)
-            if body:
-                st.markdown(f"""
-                <div class="insight-card {extra_class}">
-                    <div class="insight-label">{display_label}</div>
-                    <div class="insight-body">{body}</div>
-                </div>""", unsafe_allow_html=True)
-
-        # Fallback: if parsing found nothing, show raw output
-        if not any(extract_section(raw, h, [s[0] for s in SECTIONS if s[0] != h]) for h, _, _ in SECTIONS):
-            st.markdown(f'<div class="insight-card"><div class="insight-body">{raw}</div></div>', unsafe_allow_html=True)
-
-        # Button to clear and regenerate
-        st.markdown("<br>", unsafe_allow_html=True)
-        if st.button("Refresh Analysis"):
-            del st.session_state["insights"]
-            st.rerun()
+    if st.button("Refresh analysis"):
+        del st.session_state["insights_synthesis"]
+        st.rerun()

@@ -1,13 +1,14 @@
-from dotenv import load_dotenv
-from langchain_groq import ChatGroq
+"""Run a budgeted, synthetic Gemini smoke test without touching the journal database."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-load_dotenv()
+from database import init_db
+from llm import run_chat_turn
 
-llm = ChatGroq(
-    model="llama-3.1-8b-instant",
-    temperature=0.2,
-)
 
-response = llm.invoke("give me info about TON 618")
-
-print(response.content)
+if __name__ == "__main__":
+    with TemporaryDirectory() as directory:
+        db = Path(directory) / "smoke.db"
+        init_db(db)
+        turn, _, _ = run_chat_turn([{"role": "user", "content": "Today I finished a unit test."}], db_path=db)
+        print(turn.assistant_reply)
