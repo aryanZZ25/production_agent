@@ -1,42 +1,77 @@
-# Pluto — AI Daily Standup Agent
+# Pluto — AI Daily Reflection & Accountability Coach
 
-A conversational AI that runs your daily standup, captures blockers and wins, and generates a structured reflection — stored locally.
+A local-first conversational AI coach that guides you through a daily reflection, tracks what you committed to, and turns your history into measured, grounded insights.
 
 ![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=flat&logo=python&logoColor=white)
-![LangChain](https://img.shields.io/badge/LangChain-0.1-00A67E?style=flat)
+![Streamlit](https://img.shields.io/badge/Streamlit-UI-FF4B4B?style=flat&logo=streamlit&logoColor=white)
+![LangGraph](https://img.shields.io/badge/LangGraph-conversation%20graph-1C3C3C?style=flat)
+![Gemini](https://img.shields.io/badge/Gemini-2.5%20Flash-4285F4?style=flat&logo=googlegemini&logoColor=white)
+![Pydantic](https://img.shields.io/badge/Pydantic-v2-E92063?style=flat)
 ![SQLite](https://img.shields.io/badge/SQLite-local--first-003B57?style=flat&logo=sqlite&logoColor=white)
-![Groq](https://img.shields.io/badge/Groq-llama--3.1--8b-F55036?style=flat)
-![License](https://img.shields.io/badge/License-MIT-gray?style=flat)
 
 ---
 
 ## Overview
 
-Pluto is a local-first AI standup agent for developers who want a structured daily reflection habit without the overhead of a full productivity suite.
+Pluto is built with **Python 3.10+**, **Streamlit**, **LangGraph**, **LangChain Google GenAI (Gemini)**, **Pydantic**, and **SQLite**. Your reflections, commitments, and memory live in local SQLite files; the only network call is to the Gemini API.
 
-Instead of a blank journal or a clunky form, Pluto walks you through five focused standup questions, asks clarifying follow-ups via an LLM, and generates a clean written reflection — saved to a local SQLite database.
+What makes it different from a prompt wrapped around a chat box:
 
----
-
-## Features
-
-| | |
-|---|---|
-| Guided standup flow | Fixed 5-question format: work → progress → blockers → learnings → tomorrow |
-| AI follow-ups | LLM asks smart clarifying questions based on your answers |
-| Auto reflection | Generates a structured daily summary when the standup ends |
-| Local persistence | All reflections saved to SQLite — no cloud, no accounts |
-| Environment config | API keys managed via `.env` |
+- **Structured conversational state.** Every turn updates a typed `JournalState` (accomplishments, priorities, challenges, learnings, commitments) instead of relying on raw chat history.
+- **Transactional memory and commitment tracking.** Reflections, commitments, and long-term memory items are reconciled in SQLite transactions, with idempotent saves.
+- **Deterministic analytics.** Streaks, completion rates, and postponement patterns are computed in code, not guessed by the model.
+- **Quota-aware Gemini calls.** A SQLite-backed admission controller enforces token and request budgets across processes before any request is sent.
 
 ---
 
-## Quick start
+## Core Features
 
-**1. Clone the repo**
+| Area | What it does | Where |
+|---|---|---|
+| **Guided daily reflection** | Multi-turn LangGraph + Gemini chat (`retrieve_context → process_turn → update_state`). Tracks state in `JournalState`, caps a session at 10 turns and 8 questions, and generates a structured `DailyReflectionReport`. The `factual_reflection` is assembled deterministically from state. API failures preserve state and allow retry. | `app.py`, `llm.py`, `models.py` |
+| **History & commitments** | Browse, edit, or delete past reflections. Add and manage commitments (`pending`, `partial`, `completed`, `postponed`, `dropped`) and long-term memory items, reconciled transactionally. | `pages/history.py`, `database.py` |
+| **Analytics & AI insights** | Unique reflection days, current and longest streaks, last-7 vs previous-7 activity, commitment completion rates, and repeated postponements. A "Generate weekly review" action produces a grounded `InsightsSynthesis` from your history. | `analytics.py`, `pages/insights.py` |
+| **Gemini budget control** | Transactional admission controller enforcing TPM / RPM / RPD / TPD budgets, a utilization margin, a reflection token reserve, and `Retry-After` backoff, shared across processes. | `gemini_budget.py` |
+| **Local persistence** | Backward-compatible SQLite schema with idempotent `submission_id` saves and provenance-aware memory retrieval. | `database.py` |
+
+---
+
+## Project Structure
+
+```
+production_agent/
+├── app.py                  # Streamlit entry point: guided reflection chat
+├── llm.py                  # LangGraph conversation graph, Gemini calls, reports, insights
+├── gemini_budget.py        # SQLite-backed rate-limit / quota admission control
+├── database.py             # SQLite schema, migrations, reflections, commitments, memory
+├── analytics.py            # Deterministic streak, completion, postponement analytics
+├── models.py               # Pydantic models (JournalState, DailyReflectionReport, ...)
+├── theme.py                # Shared Streamlit styling
+├── pages/
+│   ├── history.py          # Reflection history, commitments, memory management
+│   └── insights.py         # Analytics dashboard and weekly AI review
+├── tests/
+│   ├── test_gemini_budget.py
+│   ├── test_pluto_core.py
+│   ├── test_streamlit_ui.py
+│   ├── live_eval.py              # Live end-to-end quality evaluation (calls Gemini)
+│   └── live_15turn_benchmark.py  # Live 15-turn benchmark (calls Gemini)
+├── test.py                 # Budgeted synthetic Gemini smoke test (temp database)
+├── .env.example
+└── .gitignore
+```
+
+There is no `requirements.txt` in the repository; see [Quick Start](#quick-start) for the dependency list.
+
+---
+
+## Quick Start
+
+**1. Clone**
 
 ```bash
-git clone https://github.com/aryanZZ25/productivity-agent.git
-cd productivity-agent
+git clone https://github.com/aryanZZ25/production_agent.git
+cd production_agent
 ```
 
 **2. Create a virtual environment**
@@ -45,143 +80,134 @@ cd productivity-agent
 # macOS / Linux
 python3 -m venv .venv && source .venv/bin/activate
 
-# Windows
-python -m venv .venv && .venv\Scripts\activate
+# Windows (PowerShell)
+python -m venv .venv
+.venv\Scripts\activate
 ```
 
 **3. Install dependencies**
 
 ```bash
-pip install -r requirements.txt
+pip install streamlit langgraph langchain-google-genai langchain-core pydantic python-dotenv httpx
 ```
 
-**4. Configure environment variables**
+`httpx` is only imported by `tests/test_gemini_budget.py`.
+
+**4. Configure**
 
 ```bash
-cp .env.example .env
+cp .env.example .env      # Windows: copy .env.example .env
 ```
 
-Edit `.env`:
+Set your key in `.env` (get one from [Google AI Studio](https://aistudio.google.com/)):
 
 ```env
-GROQ_API_KEY=your_api_key_here
+GEMINI_API_KEY=your_api_key_here
 ```
-
-Get a free key at [console.groq.com](https://console.groq.com).
 
 **5. Run**
 
 ```bash
-python app.py
+streamlit run app.py
 ```
+
+The History and Insights pages appear in Streamlit's sidebar navigation.
 
 ---
 
-## Example session
+## Configuration
 
-```
-What did you work on today?
-> Integrated Groq LLM into the standup flow.
+All settings are read from `.env` (see `.env.example` for the full list and defaults).
 
-Was this a new integration or building on existing work?
-> New — replaced the previous OpenAI setup.
+### Required
 
-Did anything block you today?
-> Spent an hour debugging token limits.
-
-Did you learn anything new?
-> Learned how to manage context windows efficiently.
-
-What's your top priority for tomorrow?
-> Add reflection history to the UI.
-
-Generating reflection...
-
-Productive session. Migrated the LLM backend from OpenAI to Groq,
-achieving notably lower latency. A debugging detour on token limits
-turned into a useful lesson in context window management.
-Tomorrow: bring reflection history into the UI.
-
-Reflection saved — June 26 2025
-```
-
----
-
-## Project structure
-
-```
-productivity-agent/
-├── app.py          — standup flow orchestration
-├── llm.py          — follow-ups and reflection generation
-├── database.py     — SQLite setup and storage
-├── pages/          — history and settings views
-├── test.py
-├── .env.example
-├── requirements.txt
-└── .gitignore
-```
-
----
-
-## Tech stack
-
-| Layer | Technology |
+| Variable | Description |
 |---|---|
-| Language | Python 3.10+ |
-| LLM backend | Groq (`llama-3.1-8b-instant`) via LangChain |
-| Persistence | SQLite, auto-created on first run |
-| UI | Streamlit |
-| Config | python-dotenv |
+| `GEMINI_API_KEY` | Gemini API key. `GOOGLE_API_KEY` is accepted as a fallback. |
+
+### Model & generation
+
+| Variable | Default | Description |
+|---|---|---|
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Model name (a `models/` prefix is stripped). |
+| `GEMINI_REASONING_EFFORT` | `low` | Reasoning effort for Gemini 2.5 / 3 models. `none`, `off`, or empty disables it. |
+| `GEMINI_CHAT_OUTPUT_TOKENS` | `768` | Max output tokens per chat turn. |
+| `GEMINI_REFLECTION_OUTPUT_TOKENS` | `960` | Max output tokens for the reflection report. |
+| `GEMINI_INSIGHTS_OUTPUT_TOKENS` | `800` | Max output tokens for the weekly review. |
+| `GEMINI_TEMPERATURE` | model default (commented out) | Optional temperature override. |
+| `GEMINI_TIMEOUT` | `25` | Per-request timeout in seconds. |
+| `GEMINI_MAX_RETRIES` | `2` | Retries after the first attempt. |
+
+### Quota & budget tuning
+
+Defaults are a starting profile; check Google AI Studio / Cloud quotas for your project.
+
+| Variable | Default | Description |
+|---|---|---|
+| `GEMINI_TPM_LIMIT` | `250000` | Tokens per minute. |
+| `GEMINI_RPM_LIMIT` | `15` | Requests per minute. |
+| `GEMINI_RPD_LIMIT` | `1000` | Requests per day. |
+| `GEMINI_TPD_LIMIT` | `none` | Tokens per day. |
+| `GEMINI_BUDGET_UTILIZATION` | `0.80` | Fraction of each limit Pluto will use, leaving headroom. |
+| `GEMINI_REFLECTION_RESERVE` | `1400` | Tokens reserved so the final reflection can still be generated. |
+| `GEMINI_WAIT_TIMEOUT` | `180` | Max seconds to wait for budget to free up. |
+| `GEMINI_BUDGET_DB` | `gemini_budget.sqlite3` next to the code | Shared budget file. Point every Pluto process on the host at the same file. |
+| `PLUTO_DIAGNOSTICS` | `0` | Set to `1` / `true` / `yes` to show call diagnostics in the app. |
+
+Also supported: `GEMINI_ITPM_LIMIT` / `GEMINI_OTPM_LIMIT` (separate input/output token limits), `GEMINI_CONTEXT_LIMIT`, `GEMINI_MODEL_OUTPUT_LIMIT`, and `GEMINI_CONTEXT_BUDGET`.
 
 ---
 
-## Database schema
+## Testing
 
-```sql
-CREATE TABLE reflections (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    date        TEXT NOT NULL,
-    answers     TEXT NOT NULL,    -- JSON of standup Q&A
-    summary     TEXT NOT NULL,    -- AI-generated reflection
-    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
-);
+```bash
+python -m unittest discover -s tests -v
 ```
 
-The database file (`pluto.db`) is excluded from version control via `.gitignore`.
+The unit tests (`test_gemini_budget.py`, `test_pluto_core.py`, `test_streamlit_ui.py`) use synthetic data, temporary databases, and simulated clocks. They make no live API calls.
+
+> **Streamlit version note:** `test_streamlit_ui.py` loads `app.py` through Streamlit's `AppTest`. This suite passes on Streamlit 1.45.1. On newer releases (verified failing on 1.68.0), `AppTest.from_file("app.py")` resolves the path relative to the test file and the five UI tests error with `FileNotFoundError`. The other tests are unaffected.
+
+Live scripts that **do** call Gemini (and spend quota):
+
+| Script | Purpose |
+|---|---|
+| `tests/live_eval.py` | End-to-end conversational quality evaluation. |
+| `tests/live_15turn_benchmark.py` | 15-turn conversation and reflection benchmark with diagnostics. |
+| `test.py` | Single budgeted smoke test against a temporary database. |
+
+---
+
+## Database & Privacy
+
+Everything Pluto stores stays on your machine:
+
+| File | Contents |
+|---|---|
+| `reflections.db` | Reflections, commitments, memory items, and reflection–memory links (tables `reflections`, `commitments`, `memory_items`, `reflection_memory_links`). |
+| `gemini_budget.sqlite3` | Local quota accounting for Gemini requests. |
+| `.env` | Your API key and settings. |
+
+All three are excluded via `.gitignore`. Conversation content is sent to the Gemini API to generate replies, reports, and insights; nothing else leaves your machine.
 
 ---
 
 ## Roadmap
 
-- [x] 5-question standup flow
-- [x] LLM-powered clarifying follow-ups
-- [x] AI-generated daily reflection
-- [x] SQLite persistence
-- [ ] Reflection history dashboard
-- [ ] Voice input via WhisperLive
-- [ ] Weekly and monthly summaries
-- [ ] Export reflections as PDF
-- [ ] Analytics and streak tracking
-
----
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch: `git checkout -b feat/your-feature`
-3. Commit your changes: `git commit -m "feat: describe change"`
-4. Push and open a pull request
-
----
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+- [x] Guided reflection chat with structured `JournalState`
+- [x] Reflection history with edit and delete
+- [x] Commitments tracker and long-term memory
+- [x] Streak and commitment-completion analytics
+- [x] Weekly AI review grounded in history
+- [x] Gemini rate-limit and quota budget control
+- [ ] Voice input
+- [ ] Monthly summaries
+- [ ] Export reflections (PDF / Markdown)
+- [ ] `requirements.txt` with pinned versions
 
 ---
 
 ## Author
 
-**Aryan Zinge**  
-Computer Engineering Student · AI and Full-Stack Engineering  
+**Aryan Zinge**
 [github.com/aryanZZ25](https://github.com/aryanZZ25)
