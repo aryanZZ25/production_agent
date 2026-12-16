@@ -10,7 +10,7 @@ import streamlit as st
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from analytics import compute_analytics
-from database import deactivate_memory_item, get_all_reflections, init_db
+from database import deactivate_memory_item, get_all_reflections, init_db, journal_session
 from llm import LLMServiceError, generate_historical_insights, request_status
 from models import InsightsSynthesis
 from theme import (
@@ -34,12 +34,11 @@ st.set_page_config(
 inject_theme()
 from accounts import require_account
 require_account()
-render_sidebar("insights")
-
-with journal_access():
+with journal_access(), journal_session():
+    render_sidebar("insights")
     init_db()
     reflections = get_all_reflections()
-    analytics = compute_analytics()
+    analytics = compute_analytics(reflections=reflections)
 count = analytics["total_reflections"]
 
 page_header("Insights", "Habits & commitment trends")

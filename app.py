@@ -12,6 +12,7 @@ import streamlit.components.v1 as components
 from database import (
     get_open_commitments,
     init_db,
+    journal_session,
     save_reflection_with_memory,
     update_reflection_with_memory,
 )
@@ -231,16 +232,17 @@ def render_chat_phase() -> None:
     render_context_pills()
     has_new = render_transcript()
 
-    open_commitments = get_open_commitments(limit=4)
-    if open_commitments and user_message_count() == 0 and not text:
-        with st.expander(f"Open commitments from earlier ({len(open_commitments)})", expanded=False):
-            for c in open_commitments:
-                extra = f" · carried over {c['postponed_count']}x" if c.get("postponed_count") else ""
-                st.markdown(
-                    f'<div class="commit-card"><div class="commit-text">{esc(c["text"])}</div>'
-                    f'<div class="commit-meta">{esc(c["source"].replace("_", " "))}{esc(extra)}</div></div>',
-                    unsafe_allow_html=True,
-                )
+    if user_message_count() == 0 and not text:
+        open_commitments = get_open_commitments(limit=4)
+        if open_commitments:
+            with st.expander(f"Open commitments from earlier ({len(open_commitments)})", expanded=False):
+                for c in open_commitments:
+                    extra = f" · carried over {c['postponed_count']}x" if c.get("postponed_count") else ""
+                    st.markdown(
+                        f'<div class="commit-card"><div class="commit-text">{esc(c["text"])}</div>'
+                        f'<div class="commit-meta">{esc(c["source"].replace("_", " "))}{esc(extra)}</div></div>',
+                        unsafe_allow_html=True,
+                    )
 
     error = st.session_state.error
     if error:
@@ -513,25 +515,22 @@ def render_result_phase() -> None:
 
 
 # ---------------------------------------------------------------- page
-with journal_access():
+init_session_state()
+with journal_access(), journal_session():
     init_db()
     if st.session_state.get("phase") == "result" and st.session_state.get("report"):
         save_current_reflection(st.session_state.report)
-render_sidebar("reflection")
-init_session_state()
+    render_sidebar("reflection")
+    if st.session_state.phase == "start":
+        opening = generate_opening_message()
+        st.session_state.messages.append({"role": "assistant", "content": opening})
+        st.session_state.phase = "chat"
 if os.getenv("PLUTO_DIAGNOSTICS", "").lower() in ("1", "true", "yes"):
     if "diagnostics" not in st.session_state:
         st.session_state.diagnostics = DiagnosticsTracker()
     with st.sidebar.expander("AI usage for this reflection"):
         st.json(st.session_state.diagnostics.snapshot().model_dump())
 render_header()
-
-if st.session_state.phase == "start":
-    with journal_access():
-        opening = generate_opening_message()
-    st.session_state.messages.append({"role": "assistant", "content": opening})
-    st.session_state.phase = "chat"
-    st.rerun()
 
 if st.session_state.phase == "chat":
     with journal_access():

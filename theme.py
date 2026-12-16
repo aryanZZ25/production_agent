@@ -111,13 +111,13 @@ def render_bullets_card(label: str, items: list[str], tone: str = "sage", *, kin
 
 
 def render_sidebar(active: str) -> None:
-    from database import get_reflection_count, get_open_commitments, init_db
+    from database import get_reflection_count, get_open_commitments, init_db, journal_session
     from llm import DiagnosticsTracker, get_configured_model, get_reasoning_effort
 
     if "diagnostics" not in st.session_state:
         st.session_state.diagnostics = DiagnosticsTracker()
 
-    with journal_access():
+    with journal_access(), journal_session():
         init_db()
         count = get_reflection_count()
         open_c = len(get_open_commitments(limit=50))

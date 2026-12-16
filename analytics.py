@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from database import get_all_commitments, get_all_reflections, get_memory_items
+from database import get_all_commitments, get_all_reflections, get_memory_items, journal_session
 
 
 def parse_reflection_date(raw: str) -> date | None:
@@ -43,6 +43,7 @@ def compute_streaks(unique_dates: set[date], today: date | None = None) -> tuple
 def compute_analytics(
     db_path: str | Path | None = None,
     today: date | None = None,
+    reflections: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
     Compute deterministic analytics separating:
@@ -51,12 +52,18 @@ def compute_analytics(
     3. Multi-day patterns (requiring >=2 distinct dates, not same-day multiple reflections)
     """
     ref_today = today or date.today()
-    reflections = get_all_reflections(db_path=db_path)
-    commitments = get_all_commitments(db_path=db_path)
-    distractions = get_memory_items(kind="distraction", active_only=True, limit=25, db_path=db_path)
-    challenges = get_memory_items(kind="challenge", active_only=True, limit=25, db_path=db_path)
-    projects = get_memory_items(kind="project", active_only=True, limit=20, db_path=db_path)
-    goals = get_memory_items(kind="goal", active_only=True, limit=20, db_path=db_path)
+    with journal_session(db_path):
+        if reflections is None:
+            reflections = get_all_reflections(db_path=db_path)
+        commitments = get_all_commitments(db_path=db_path)
+        all_memory = get_memory_items(active_only=True, limit=200, db_path=db_path)
+    by_kind: dict[str, list[dict[str, Any]]] = {}
+    for item in all_memory:
+        by_kind.setdefault(item["kind"], []).append(item)
+    distractions = by_kind.get("distraction", [])[:25]
+    challenges = by_kind.get("challenge", [])[:25]
+    projects = by_kind.get("project", [])[:20]
+    goals = by_kind.get("goal", [])[:20]
 
     unique_dates: set[date] = set()
     rest_dates: set[date] = set()

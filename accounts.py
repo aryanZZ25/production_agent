@@ -181,11 +181,21 @@ def require_account():
         session = st.session_state.get("cloud_session")
         if session:
             try:
-                if session["expires"] <= time.time() + 60:
+                now = time.time()
+                refreshed = False
+                if session["expires"] <= now + 60:
                     store_session(cloud.auth_request("token?grant_type=refresh_token",
                                   {"refresh_token": session["refresh_token"]}))
-                user = cloud.auth_request("user", token=st.session_state.cloud_session["access_token"])
-                st.session_state.account_identity = (str(UUID(user["id"])), user["email"])
+                    session = st.session_state.cloud_session
+                    refreshed = True
+                if (
+                    refreshed
+                    or not st.session_state.get("account_identity")
+                    or now - session.get("verified_at", 0) >= 300
+                ):
+                    user = cloud.auth_request("user", token=session["access_token"])
+                    st.session_state.account_identity = (str(UUID(user["id"])), user["email"])
+                    session["verified_at"] = now
             except requests.HTTPError as exc:
                 if exc.response.status_code in (400, 401, 403):
                     st.session_state.clear()

@@ -17,6 +17,7 @@ from database import (
     get_all_commitments,
     get_all_reflections,
     init_db,
+    journal_session,
     update_commitment_status,
     update_reflection_with_memory,
     upsert_memory_item,
@@ -42,9 +43,8 @@ st.set_page_config(
 inject_theme()
 from accounts import require_account
 require_account()
-render_sidebar("history")
-
-with journal_access():
+with journal_access(), journal_session():
+    render_sidebar("history")
     init_db()
     reflections = get_all_reflections()
     all_commitments = get_all_commitments()

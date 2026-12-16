@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +20,38 @@ from models import items_conflict, items_match
 
 DB_PATH = str(Path(__file__).with_name("reflections.db"))
 journal_context = ContextVar("pluto_journal_path", default=None)
+_read_session: ContextVar[dict[str, Any] | None] = ContextVar("pluto_read_session", default=None)
+
+
+class _SharedConnection:
+    """Borrow an active read-only connection within `journal_session` without closing it early."""
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def execute(self, *args: Any, **kwargs: Any) -> Any:
+        return self._conn.execute(*args, **kwargs)
+
+    def close(self) -> None:
+        pass
+
+
+@contextmanager
+def journal_session(db_path: str | Path | None = None):
+    """Reuse one read-only database connection across multiple reads in a request."""
+    target = _resolve_db_path(db_path)
+    existing = _read_session.get()
+    if existing is not None and existing["target"] == target:
+        yield
+        return
+    state: dict[str, Any] = {"target": target, "conn": None}
+    token = _read_session.set(state)
+    try:
+        yield
+    finally:
+        _read_session.reset(token)
+        if state["conn"] is not None:
+            state["conn"].close()
 
 
 def _resolve_db_path(db_path: str | Path | None = None) -> str:
@@ -31,16 +64,26 @@ def normalize_key(text: str) -> str:
     return " ".join(cleaned.split())
 
 
-def get_connection(db_path: str | Path | None = None) -> sqlite3.Connection:
-    """Open the current user's Supabase transaction or local SQLite journal."""
-    target = _resolve_db_path(db_path)
+def _open_connection(target: str, *, lock: bool = True) -> Any:
     if target.startswith("supabase:"):
         from supabase_backend import connect_journal
-        return connect_journal(target.removeprefix("supabase:"))
+        return connect_journal(target.removeprefix("supabase:"), lock=lock)
     conn = sqlite3.connect(target)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
+
+
+def get_connection(db_path: str | Path | None = None, *, lock: bool = True) -> Any:
+    """Open the current user's Supabase transaction or local SQLite journal."""
+    target = _resolve_db_path(db_path)
+    if not lock:
+        session = _read_session.get()
+        if session is not None and session["target"] == target:
+            if session["conn"] is None:
+                session["conn"] = _open_connection(target, lock=False)
+            return _SharedConnection(session["conn"])
+    return _open_connection(target, lock=lock)
 
 
 def init_db(db_path: str | Path | None = None) -> None:
@@ -671,7 +714,7 @@ def _parse_responses(raw: str) -> dict[str, Any]:
 def get_all_reflections(db_path: str | Path | None = None) -> list[dict[str, Any]]:
     """Fetch all reflections newest-first, compatible with legacy and rich records."""
     init_db(db_path)
-    conn = get_connection(db_path)
+    conn = get_connection(db_path, lock=False)
     try:
         rows = conn.execute(
             "SELECT * FROM reflections ORDER BY date DESC, created_at DESC, id DESC"
@@ -688,7 +731,7 @@ def get_all_reflections(db_path: str | Path | None = None) -> list[dict[str, Any
 
 def get_reflection_by_id(reflection_id: int, db_path: str | Path | None = None) -> dict[str, Any] | None:
     init_db(db_path)
-    conn = get_connection(db_path)
+    conn = get_connection(db_path, lock=False)
     try:
         row = conn.execute("SELECT * FROM reflections WHERE id = ?", (reflection_id,)).fetchone()
         if not row:
@@ -702,7 +745,7 @@ def get_reflection_by_id(reflection_id: int, db_path: str | Path | None = None) 
 
 def get_reflection_count(db_path: str | Path | None = None) -> int:
     init_db(db_path)
-    conn = get_connection(db_path)
+    conn = get_connection(db_path, lock=False)
     try:
         return int(conn.execute("SELECT COUNT(*) AS total FROM reflections").fetchone()["total"])
     finally:
@@ -767,7 +810,7 @@ def update_commitment_status(
 
 def get_open_commitments(limit: int = 12, db_path: str | Path | None = None) -> list[dict[str, Any]]:
     init_db(db_path)
-    conn = get_connection(db_path)
+    conn = get_connection(db_path, lock=False)
     try:
         rows = conn.execute(
             """
@@ -789,7 +832,7 @@ def get_open_commitments(limit: int = 12, db_path: str | Path | None = None) -> 
 
 def get_all_commitments(db_path: str | Path | None = None) -> list[dict[str, Any]]:
     init_db(db_path)
-    conn = get_connection(db_path)
+    conn = get_connection(db_path, lock=False)
     try:
         rows = conn.execute(
             "SELECT * FROM commitments ORDER BY updated_at DESC, id DESC"
@@ -836,7 +879,7 @@ def get_memory_items(
 ) -> list[dict[str, Any]]:
     """Fetch memory items annotated with distinct_days count from linked reflections."""
     init_db(db_path)
-    conn = get_connection(db_path)
+    conn = get_connection(db_path, lock=False)
     try:
         clauses = []
         params: list[Any] = []
@@ -936,37 +979,42 @@ def retrieve_relevant_memory(
     init_db(db_path)
     query_tokens = {t for t in normalize_key(query_text).split() if len(t) > 2}
 
-    open_commitments = get_open_commitments(limit=4, db_path=db_path)
-    projects = get_memory_items(kind="project", active_only=True, limit=12, db_path=db_path)
-    goals = get_memory_items(kind="goal", active_only=True, limit=12, db_path=db_path)
-    distractions = get_memory_items(kind="distraction", active_only=True, limit=12, db_path=db_path)
-    challenges = get_memory_items(kind="challenge", active_only=True, limit=12, db_path=db_path)
-    preferences = get_memory_items(kind="preference", active_only=True, limit=4, db_path=db_path)
+    with journal_session(db_path):
+        open_commitments = get_open_commitments(limit=4, db_path=db_path)
+        all_memory = get_memory_items(active_only=True, limit=200, db_path=db_path)
+        by_kind: dict[str, list[dict[str, Any]]] = {}
+        for item in all_memory:
+            by_kind.setdefault(item["kind"], []).append(item)
+        projects = by_kind.get("project", [])[:12]
+        goals = by_kind.get("goal", [])[:12]
+        distractions = by_kind.get("distraction", [])[:12]
+        challenges = by_kind.get("challenge", [])[:12]
+        preferences = by_kind.get("preference", [])[:4]
 
-    if query_tokens:
-        projects = sorted(
-            projects,
-            key=lambda x: (_token_overlap_score(query_tokens, x["content"]), x["distinct_days"]),
-            reverse=True,
-        )
-        goals = sorted(
-            goals,
-            key=lambda x: (_token_overlap_score(query_tokens, x["content"]), x["distinct_days"]),
-            reverse=True,
-        )
+        if query_tokens:
+            projects = sorted(
+                projects,
+                key=lambda x: (_token_overlap_score(query_tokens, x["content"]), x["distinct_days"]),
+                reverse=True,
+            )
+            goals = sorted(
+                goals,
+                key=lambda x: (_token_overlap_score(query_tokens, x["content"]), x["distinct_days"]),
+                reverse=True,
+            )
 
-    conn = get_connection(db_path)
-    try:
-        rows = conn.execute(
-            """
-            SELECT id, date, summary, challenges, focus
-            FROM reflections
-            ORDER BY date DESC, created_at DESC, id DESC
-            LIMIT 8
-            """
-        ).fetchall()
-    finally:
-        conn.close()
+        conn = get_connection(db_path, lock=False)
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, date, summary, challenges, focus
+                FROM reflections
+                ORDER BY date DESC, created_at DESC, id DESC
+                LIMIT 8
+                """
+            ).fetchall()
+        finally:
+            conn.close()
 
     recent_list = [dict(r) for r in rows[:max_recent_reflections]]
     older_candidates = [dict(r) for r in rows[max_recent_reflections:]]
