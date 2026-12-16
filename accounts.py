@@ -78,16 +78,54 @@ def journal_path(account_id):
     return DATA_DIR / f"journal-{int(account_id)}.sqlite3"
 
 
+def account_error(exc, signup):
+    """Show actionable messages without echoing provider text or credentials."""
+    response = exc.response
+    if response is None:
+        return "Couldn’t reach the account service. Please try again in a moment."
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    code = body.get("error_code") if isinstance(body, dict) else None
+    if code == "weak_password":
+        return "Choose a stronger password. Use at least 6 characters."
+    if code == "email_address_not_authorized":
+        return "Pluto can’t send confirmation emails to this address yet. Public registration is limited until email delivery is configured."
+    if code == "email_address_invalid":
+        return "Enter a valid email address that can receive a confirmation link."
+    if code == "email_not_confirmed":
+        return "Confirm your email using the link in your inbox before signing in."
+    if response.status_code == 429:
+        return "Too many requests. Wait a while before trying again."
+    if response.status_code >= 500 or response.status_code in (401, 403):
+        return "The account service is unavailable. Please try again later."
+    if signup:
+        return "Couldn’t register. Check your email address and password, or sign in if you already have an account."
+    return "Sign-in failed. Check your email address and password."
+
+
 def submit_account(mode):
     username = st.session_state.login_username
     password = st.session_state.login_password
     if cloud.configured():
         signup = mode == "Register"
+        st.session_state.login_password = ""
+        st.session_state.pop("login_notice", None)
+        email = username.strip()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            st.session_state.login_error = "Enter a valid email address."
+            return
+        if not password or (signup and len(password) < 6):
+            st.session_state.login_error = (
+                "Use a password with at least 6 characters." if signup else "Enter your password."
+            )
+            return
         try:
             session = cloud.auth_request("signup" if signup else "token?grant_type=password",
-                                         {"email": username.strip(), "password": password})
-        except requests.RequestException:
-            st.session_state.login_error = "Account request failed. Check your details and try again."
+                                         {"email": email, "password": password})
+        except requests.RequestException as exc:
+            st.session_state.login_error = account_error(exc, signup)
             return
         if not session.get("access_token"):
             st.session_state.login_notice = "Check your email to confirm your account, then sign in."
@@ -167,7 +205,13 @@ def require_account():
         return
     page_header("Welcome to Pluto", "Your private journal", opening=True)
     mode = st.radio("Account", ["Sign in", "Register"], horizontal=True, label_visibility="collapsed")
-    with st.form("account_access", clear_on_submit=True):
+    if mode != st.session_state.get("account_form_mode"):
+        st.session_state.account_form_mode = mode
+        st.session_state.pop("login_error", None)
+        st.session_state.pop("login_notice", None)
+    if hosted and mode == "Register":
+        st.caption("Use at least 6 characters for your password. A longer, unique password is safer.")
+    with st.form("account_access", clear_on_submit=not hosted):
         st.text_input("Email" if hosted else "Username", key="login_username",
                       max_chars=254 if hosted else 32, autocomplete="email" if hosted else "username")
         st.text_input("Password", key="login_password", type="password", max_chars=256,

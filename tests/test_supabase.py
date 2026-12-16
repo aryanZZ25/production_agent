@@ -1,5 +1,6 @@
 import os
 import unittest
+import requests
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -7,6 +8,55 @@ from streamlit.testing.v1 import AppTest
 
 
 class SupabaseGateTests(unittest.TestCase):
+    def test_registration_validation_and_retry(self):
+        settings = {"SUPABASE_URL": "https://example.supabase.co", "SUPABASE_PUBLISHABLE_KEY": "public",
+                    "SUPABASE_DB_URL": "unused", "GEMINI_API_KEY": "synthetic"}
+        with patch.dict(os.environ, settings), patch("supabase_backend.auth_request") as provider:
+            app = AppTest.from_file("app.py", default_timeout=15).run()
+            app.radio[0].set_value("Register").run()
+            app.button[0].click().run()
+            self.assertIn("email address", app.error[0].value)
+            app.text_input[0].set_value("reader@example.com")
+            app.text_input[1].set_value("short")
+            app.button[0].click().run()
+            self.assertIn("at least 6", app.error[0].value)
+            self.assertEqual(app.text_input[0].value, "reader@example.com")
+            self.assertEqual(app.text_input[1].value, "")
+            provider.assert_not_called()
+
+            response = requests.Response()
+            response.status_code = 400
+            response._content = b'{"error_code":"email_address_not_authorized","msg":"private details"}'
+            provider.side_effect = [requests.HTTPError(response=response), {"id": str(uuid4())}]
+            app.text_input[1].set_value("long test password")
+            app.button[0].click().run()
+            self.assertIn("confirmation emails", app.error[0].value)
+            self.assertNotIn("private details", app.error[0].value)
+            self.assertEqual(app.text_input[0].value, "reader@example.com")
+            self.assertEqual(app.text_input[1].value, "")
+            app.text_input[1].set_value("long test password")
+            app.button[0].click().run()
+            self.assertFalse(app.exception)
+            self.assertFalse(app.error)
+            self.assertIn("confirm", app.info[0].value)
+            self.assertEqual(app.text_input[1].value, "")
+
+    def test_auth_error_messages(self):
+        from accounts import account_error
+        for status, code, expected in [
+            (422, "weak_password", "stronger password"),
+            (400, "email_not_confirmed", "Confirm your email"),
+            (429, "over_email_send_rate_limit", "Wait"),
+            (400, "invalid_credentials", "Sign-in failed"),
+            (503, "unexpected_failure", "unavailable"),
+        ]:
+            with self.subTest(code=code):
+                response = requests.Response()
+                response.status_code = status
+                response._content = ('{"error_code":"' + code + '"}').encode()
+                error = requests.HTTPError(response=response)
+                self.assertIn(expected, account_error(error, signup=code == "weak_password"))
+
     def test_hosted_launch_requires_all_secrets(self):
         settings = dict.fromkeys(("SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY",
                                   "SUPABASE_DB_URL", "GEMINI_API_KEY"), "")
