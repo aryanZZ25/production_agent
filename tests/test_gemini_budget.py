@@ -16,7 +16,7 @@ from llm import (
     DiagnosticsTracker, _guard_request, _invoke_structured, _observe_response,
     create_gemini_llm, factual_reflection, generate_reflection_report, request_status,
 )
-from models import JournalState, ReportNarrative
+from models import JournalState, ReflectionGuidance
 
 
 class Clock:
@@ -128,6 +128,16 @@ class BudgetTests(unittest.TestCase):
         self.clock.sleep(86400)
         self.assertEqual(self.call(150).waited, 0)
 
+    def test_old_and_new_defaults_share_quota_and_accept_overrides(self):
+        with patch.dict("os.environ", {}, clear=True):
+            current = RateLimitController(path=self.path)
+            self.assertEqual(current.model, "gemini-3.5-flash-lite")
+            legacy = RateLimitController(model="models/gemini-2.5-flash", path=self.path)
+            self.assertEqual(current.model, legacy.model)
+            self.assertEqual(current.limits, legacy.limits)
+            with patch.dict("os.environ", {"GEMINI_RPM_LIMIT": "7"}):
+                self.assertEqual(Limits.configured(current.model).rpm, 7)
+
     def test_unknown_model_needs_verified_configuration(self):
         with patch.dict("os.environ", {}, clear=True):
             with self.assertRaisesRegex(LLMServiceError, "daily limits"):
@@ -140,7 +150,7 @@ class BudgetTests(unittest.TestCase):
             (429, {"error": {"code": 429, "message": "minute rate limit", "status": "RESOURCE_EXHAUSTED"}},
              {"retry-after": "37"}),
             (200, self.completion("broken"), {}),
-            (200, self.completion('{"daily_overview":"Recorded."}', tool=True), {}),
+            (200, self.completion('{"tomorrow_action_plan":[{"action":"Finish the draft"}]}', tool=True), {}),
         ]
 
         def respond(request):
@@ -158,9 +168,9 @@ class BudgetTests(unittest.TestCase):
         ):
             llm = create_gemini_llm(model)
             with patch("llm.time.sleep"):
-                result = _invoke_structured(llm, ReportNarrative, "Make a reflection", "Synthetic entry",
+                result = _invoke_structured(llm, ReflectionGuidance, "Make a reflection", "Synthetic entry",
                                             operation="reflection_report", rate_limiter=self.manager, tracker=tracker)
-        self.assertEqual(result.daily_overview, "Recorded.")
+        self.assertEqual(result.tomorrow_action_plan[0].action, "Finish the draft")
         self.assertGreaterEqual(sent[1][0]-sent[0][0], 37)
         self.assertEqual(len(sent), 3)
         summary = tracker.snapshot()
@@ -177,7 +187,7 @@ class BudgetTests(unittest.TestCase):
     def completion(content, tool=False):
         import json as _json
         part = (
-            {"functionCall": {"name": "ReportNarrative", "args": _json.loads(content)}}
+            {"functionCall": {"name": "ReflectionGuidance", "args": _json.loads(content)}}
             if tool
             else {"text": content}
         )
@@ -204,7 +214,7 @@ class BudgetTests(unittest.TestCase):
         provider = Provider()
         for _ in range(3):
             with self.assertRaises(DailyQuotaError):
-                _invoke_structured(provider, ReportNarrative, "Reflect", "Recorded facts",
+                _invoke_structured(provider, ReflectionGuidance, "Reflect", "Recorded facts",
                                    rate_limiter=self.manager, tracker=DiagnosticsTracker())
         self.assertEqual(provider.calls, 1)
         self.assertEqual(self.clock(), 100000)
@@ -224,7 +234,7 @@ class BudgetTests(unittest.TestCase):
         self.clock.on_sleep = check_preserved
         self.manager.settle(self.call(6400), (6000, 400))
         tracker = DiagnosticsTracker()
-        fake = SimpleNamespace(invoke=lambda messages: ReportNarrative(daily_overview="You completed a task."))
+        fake = SimpleNamespace(invoke=lambda messages: ReflectionGuidance())
         with patch("llm.get_rate_limit_controller", return_value=self.manager), request_status(lambda _: None, tracker):
             report = generate_reflection_report(msgs, state, db, llm=fake)
         self.assertEqual(tracker.snapshot().total_rate_limit_wait_s, 60)

@@ -24,7 +24,11 @@ from database import (
 from models import DailyReflectionReport, JournalState, items_match
 from theme import (
     esc,
+    empty_state,
+    page_header,
     inject_theme,
+    journal_access,
+    notice,
     render_bullets_card,
     render_result_card,
     render_sidebar,
@@ -33,34 +37,33 @@ from theme import (
 st.set_page_config(
     page_title="History & Commitments - Pluto",
     layout="centered",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
 inject_theme()
-render_sidebar()
+from accounts import require_account
+require_account()
+render_sidebar("history")
 
-init_db()
-reflections = get_all_reflections()
-all_commitments = get_all_commitments()
+with journal_access():
+    init_db()
+    reflections = get_all_reflections()
+    all_commitments = get_all_commitments()
 open_commitments = [c for c in all_commitments if c["status"] in ("pending", "postponed", "partial")]
 total = len(reflections)
 
-st.markdown('<div class="page-title">History &amp; commitments</div>', unsafe_allow_html=True)
-subtitle = (
-    f"{total} reflection{'s' if total != 1 else ''} · {len(open_commitments)} open commitment{'s' if len(open_commitments) != 1 else ''}"
-    if (total or open_commitments)
-    else "Your reflections and commitments will collect here"
-)
-st.markdown(f'<div class="page-sub">{subtitle}</div>', unsafe_allow_html=True)
+page_header("History", f"{total} saved reflection{'s' if total != 1 else ''} · "
+                       f"{len(open_commitments)} open commitment{'s' if len(open_commitments) != 1 else ''}")
 
 # ── Open commitments & goals ─────────────────────────────────────────────────
-with st.expander(f"Active commitments & goals ({len(open_commitments)})", expanded=bool(open_commitments)):
+with st.expander(f"Active commitments & goals ({len(open_commitments)})", expanded=False):
     if open_commitments:
         for c in open_commitments:
             src = "User commitment" if c["source"] == "user_commitment" else "Unfinished task"
             postponed = f" · postponed {c['postponed_count']}x" if c.get("postponed_count") else ""
             st.markdown(
                 f'<div class="commit-card"><div class="commit-text">{esc(c["text"])}</div>'
-                f'<div class="commit-meta">{esc(src)} · {esc(c["status"])}{esc(postponed)}</div></div>',
+                f'<div class="commit-meta"><span class="commit-status {esc(c["status"])}">{esc(c["status"].title())}</span>'
+                f'{esc(src)}{esc(postponed)}</div></div>',
                 unsafe_allow_html=True,
             )
             b1, b2, b3, b4 = st.columns([1, 1, 1, 1])
@@ -92,11 +95,7 @@ with st.expander(f"Active commitments & goals ({len(open_commitments)})", expand
                 st.rerun()
 
 if not reflections:
-    st.markdown(
-        '<div class="empty"><div class="empty-title">No reflections yet</div>'
-        '<div class="empty-hint">Finish your first daily reflection and it will show up here.</div></div>',
-        unsafe_allow_html=True,
-    )
+    empty_state("No reflections yet", "Your first saved reflection will appear here.")
     st.page_link("app.py", label="Start a reflection")
     st.stop()
 
@@ -107,6 +106,10 @@ def parse_date(raw: str) -> datetime | None:
     except Exception:
         return None
 
+
+entry_commitments = {}
+for commitment in all_commitments:
+    entry_commitments.setdefault(commitment.get("reflection_id"), []).append(commitment)
 
 current_month = None
 for r in reflections:
@@ -119,11 +122,12 @@ for r in reflections:
 
     is_first = month != current_month
     if is_first:
-        st.markdown(f'<div class="month">{esc(month)}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="section-rule"><h2 class="month">{esc(month)}</h2></div>', unsafe_allow_html=True)
         current_month = month
 
-    st.markdown(
-        f'<div class="entry{" first" if is_first else ""}">'
+    entry = st.container(key=f"journal_entry_{r['id']}", gap=None)
+    entry.markdown(
+        '<div class="entry">'
         f'<div class="entry-date">{esc(label)}</div>'
         f'<div class="entry-summary">{esc(r["summary"])}</div></div>',
         unsafe_allow_html=True,
@@ -134,7 +138,7 @@ for r in reflections:
     confirming = bool(st.session_state.get(confirm_key))
     editing = bool(st.session_state.get(edit_key))
 
-    with st.expander("Details, action plan & conversation", expanded=(confirming or editing)):
+    with entry.expander("Read entry", expanded=(confirming or editing)):
         resp = r.get("responses", {})
         rep = resp.get("report") if isinstance(resp, dict) else None
 
@@ -143,7 +147,11 @@ for r in reflections:
                 new_sum = st.text_area("Summary", value=r["summary"], height=90)
                 new_wins = st.text_area("Accomplishments", value=r["wins"], height=80)
                 new_chal = st.text_area("Challenges & in progress", value=r["challenges"], height=80)
-                new_focus = st.text_area("Tomorrow's plan / focus", value=r["focus"], height=80)
+                if isinstance(rep, dict):
+                    new_focus = st.text_area("Tomorrow's commitments",
+                                             value="\n".join(rep.get("commitments_to_track", [])), height=80)
+                else:
+                    new_focus = st.text_area("Tomorrow's plan / focus", value=r["focus"], height=80)
                 s_col, c_col = st.columns([1, 1])
                 if s_col.form_submit_button("Save", type="primary"):
                     def _hist_lines(raw: str) -> list[str]:
@@ -196,7 +204,7 @@ for r in reflections:
                         summary=new_sum.strip() or r["summary"],
                         wins=new_wins.strip() or r["wins"],
                         challenges=new_chal.strip() or r["challenges"],
-                        focus=new_focus.strip() or r["focus"],
+                        focus=new_focus.strip() if edited_report is not None else new_focus.strip() or r["focus"],
                         responses=updated_resp,
                         state=edited_state,
                         report=edited_report,
@@ -220,8 +228,11 @@ for r in reflections:
                 render_bullets_card("Commitment review", rep["previous_commitment_review"], tone="ice")
             if rep.get("important_observations"):
                 render_bullets_card("Observations", rep["important_observations"], tone="amber")
-            if r.get("focus"):
-                render_result_card("Tomorrow's plan", r["focus"], kind="focus")
+            render_bullets_card("Recorded time", rep.get("time_spent", []), tone="ice")
+            render_bullets_card("Your confirmed commitments", rep.get("commitments_to_track", []), kind="confirmed")
+            suggestions = [action["action"] for action in rep.get("tomorrow_action_plan", [])
+                           if isinstance(action, dict) and action.get("action")]
+            render_bullets_card("Pluto’s recommendations", suggestions, kind="focus")
         else:
             wins_col, challenges_col = st.columns(2, gap="large")
             with wins_col:
@@ -230,6 +241,10 @@ for r in reflections:
                 render_result_card("Challenges", r["challenges"], tone="amber")
             render_result_card("Tomorrow's focus", r["focus"], kind="focus")
 
+        if not editing and entry_commitments.get(r["id"]):
+            for c in entry_commitments[r["id"]]:
+                st.markdown(f'<div class="commit-card"><span class="commit-status {esc(c["status"])}">'
+                            f'{esc(c["status"].title())}</span> {esc(c["text"])}</div>', unsafe_allow_html=True)
         conversation = resp.get("conversation", "—") if isinstance(resp, dict) else "—"
         st.markdown(
             f'<div class="answers"><div class="result-label">Conversation</div>{esc(conversation)}</div>',
@@ -237,10 +252,7 @@ for r in reflections:
         )
 
         if confirming:
-            st.markdown(
-                '<div class="notice"><b>Delete this reflection?</b><br>This can\'t be undone.</div>',
-                unsafe_allow_html=True,
-            )
+            notice("Delete this reflection?", "This permanently removes the journal entry.")
             yes_col, no_col, _ = st.columns([1, 1, 3])
             if yes_col.button("Delete", key=f"yes_{r['id']}"):
                 delete_reflection(r["id"])

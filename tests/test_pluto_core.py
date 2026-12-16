@@ -44,7 +44,8 @@ from models import (
     CommitmentUpdate,
     DailyReflectionReport,
     JournalState,
-    ReportSynthesis,
+    ReflectionGuidance,
+    ReflectionReview,
     StatePatch,
     TurnUnderstandingAndReply,
     apply_state_patch,
@@ -402,10 +403,7 @@ class TestConversationContextAndGrounding(unittest.TestCase):
 
     def test_reflection_omits_conversation_when_state_is_populated_and_derives_facts(self) -> None:
         fake_llm = SequencedFakeLLM([
-            ReportSynthesis(
-                daily_overview="You studied linear regression theory and kept implementation pending.",
-                previous_commitment_review=[],
-                important_observations=["Gap between reading theory and writing code."],
+            ReflectionGuidance(
                 tomorrow_action_plan=[
                     ActionItem(action="Write 20-min linear regression script", estimated_duration="25 min")
                 ],
@@ -430,6 +428,107 @@ class TestConversationContextAndGrounding(unittest.TestCase):
         self.assertEqual(report.challenges_and_distractions, ["Instagram"])
         self.assertEqual(report.commitments_to_track, ["Try linear regression script tomorrow"])
         self.assertIn("estimate", report.tomorrow_action_plan[0].estimated_duration or "")
+
+    def test_reflection_recovers_omitted_correction_and_commitment_before_saving(self) -> None:
+        state = JournalState(completed_tasks=["invoice export", "login tests"])
+        messages = [
+            {"role": "user", "content": "I finished the invoice export and login tests."},
+            {"role": "assistant", "content": "Try a new productivity app tomorrow."},
+            {"role": "user", "content": "Correction: the login tests are still in progress. "
+                                        "Tomorrow I commit to finishing the login tests."},
+        ]
+        out, state, _ = run_chat_turn(
+            messages, state, db_path=self.db_path,
+            llm=SequencedFakeLLM([TurnUnderstandingAndReply(
+                intent="correction", state_patch=StatePatch(remove_items=["login tests"], no_blockers_confirmed=True),
+                assistant_reply="Did you have any blockers?",
+            )]),
+        )
+        self.assertEqual(state.completed_tasks, ["invoice export"])
+        self.assertEqual(state.incomplete_tasks, [])
+        self.assertEqual(state.commitments_made, [])
+        self.assertFalse(state.no_blockers_confirmed)
+        messages.append({"role": "assistant", "content": out.assistant_reply})
+        fake = SequencedFakeLLM([{
+            "completed_tasks": ["invoice export"],
+            "incomplete_tasks": ["login tests"],
+            "commitments_made": ["Finish login tests"],
+            "priorities_tomorrow": ["login tests"],
+            "deferred_priorities": [],
+            "time_spent": [], "blockers": [], "distractions": [],
+            "daily_overview": "You confirmed no blockers.",
+            "important_observations": ["You finished every test."],
+            "tomorrow_action_plan": [{"action": "Review remaining test failures",
+                                      "rationale": "The deployment team is waiting."}],
+        }])
+        final_states = []
+        report = generate_reflection_report(
+            messages, state, db_path=self.db_path, llm=fake, on_recovered_state=final_states.append,
+        )
+        self.assertIn("Tomorrow I commit", fake.calls[0][1].content)
+        self.assertNotIn(out.assistant_reply, fake.calls[0][1].content)
+        self.assertNotIn("Try a new productivity app", fake.calls[0][1].content)
+        self.assertEqual(report.actual_accomplishments, ["invoice export"])
+        self.assertEqual(report.work_in_progress, ["login tests"])
+        self.assertEqual(report.commitments_to_track, ["Finish login tests"])
+        self.assertEqual(report.challenges_and_distractions, [])
+        self.assertNotIn("blockers", report.daily_overview.lower())
+        self.assertEqual(report.important_observations, [])
+        self.assertEqual(report.tomorrow_action_plan[0].rationale, "")
+        self.assertEqual(final_states[0].incomplete_tasks, ["login tests"])
+
+        fields = report_to_legacy_fields(report)
+        save_reflection_with_memory(
+            date="2026-12-13T18:00:00", responses={"report": report.model_dump(),
+                                                  "state": final_states[0].model_dump()},
+            state=final_states[0], report=report, submission_id="correction", db_path=self.db_path, **fields,
+        )
+        saved = get_all_reflections(db_path=self.db_path)[0]
+        self.assertEqual(saved["responses"]["report"]["work_in_progress"], ["login tests"])
+        self.assertEqual(saved["responses"]["report"]["commitments_to_track"], ["Finish login tests"])
+        self.assertEqual(saved["focus"], "- Finish login tests")
+        self.assertFalse(saved["responses"]["state"]["no_blockers_confirmed"])
+        saved_commitments = get_all_commitments(db_path=self.db_path)
+        self.assertEqual([(c["text"], c["source"]) for c in saved_commitments],
+                         [("Finish login tests", "user_commitment")])
+
+    def test_correcting_one_blocker_does_not_confirm_absence_of_all_blockers(self) -> None:
+        for user_text, expected in (
+            ("Correction: staging did not block me.", False),
+            ("I didn't encounter any blockers today.", True),
+            ("What if there were no blockers?", False),
+        ):
+            with self.subTest(user_text=user_text):
+                messages = [{"role": "user", "content": user_text}]
+                fake = SequencedFakeLLM([TurnUnderstandingAndReply(
+                    assistant_reply="Thanks for the update.",
+                    state_patch=StatePatch(remove_items=["staging"], no_blockers_confirmed=True),
+                )])
+                _, state, _ = run_chat_turn(messages, JournalState(blockers=["staging"]),
+                                            db_path=self.db_path, llm=fake)
+                self.assertEqual(state.no_blockers_confirmed, expected)
+
+    def test_reflection_review_does_not_restore_a_revoked_commitment(self) -> None:
+        state = JournalState(commitments_made=["Finish login tests"],
+                             priorities_tomorrow=["Finish login tests"])
+        messages = [
+            {"role": "user", "content": "Tomorrow I'll finish login tests."},
+            {"role": "assistant", "content": "You could test the export afterwards."},
+            {"role": "user", "content": "Actually, scratch that commitment. I'll postpone it until Friday."},
+            {"role": "assistant", "content": "It can wait until Friday."},
+        ]
+        fake = SequencedFakeLLM([ReflectionReview(
+            completed_tasks=[], incomplete_tasks=["login tests"], commitments_made=[],
+            priorities_tomorrow=[], deferred_priorities=["Finish login tests Friday"],
+            time_spent=[], blockers=[], distractions=[],
+        )])
+        final_states = []
+        report = generate_reflection_report(
+            messages, state, db_path=self.db_path, llm=fake, on_recovered_state=final_states.append,
+        )
+        self.assertEqual(report.commitments_to_track, [])
+        self.assertEqual(final_states[0].deferred_priorities, ["Finish login tests Friday"])
+        self.assertEqual(final_states[0].commitments_made, [])
 
     def test_rate_limit_header_parsing_backoff_and_telemetry(self) -> None:
         self.assertAlmostEqual(parse_duration_seconds("6.2s") or 0.0, 6.2, places=2)
@@ -548,7 +647,7 @@ class TestConversationContextAndGrounding(unittest.TestCase):
                 remove_items=["Auth refactor"],
             ),
             ready_to_wrap_up=True,
-            assistant_reply="I focus on productivity and daily reflection rather than writing code. How did the rest of your work go?",
+            assistant_reply="Here is the bubble sort algorithm. Want the code?",
         )
         fake_llm = SequencedFakeLLM([contaminated_reply])
         out, updated, _ = run_chat_turn(
@@ -558,10 +657,21 @@ class TestConversationContextAndGrounding(unittest.TestCase):
             llm=fake_llm,
         )
         self.assertEqual(out.intent, "out_of_scope")
+        self.assertEqual(out.assistant_reply, "I can help with productivity, daily reflection, habits, goals, and planning.")
         self.assertFalse(out.ready_to_wrap_up)
         self.assertEqual(updated.completed_tasks, ["Auth refactor"])
         self.assertEqual(updated.user_goals, [])
         self.assertEqual(updated.turns_completed, 1)
+
+    def test_unrelated_messages_alone_need_no_reflection_inference(self) -> None:
+        messages = [
+            {"role": "user", "content": "Tell me tomorrow's weather.", "intent": "out_of_scope"},
+            {"role": "assistant", "content": "I can help with productivity."},
+        ]
+        fake_llm = SequencedFakeLLM([])
+        report = generate_reflection_report(messages, JournalState(), db_path=self.db_path, llm=fake_llm)
+        self.assertEqual(report.daily_overview, "No reflection entries were shared in this session.")
+        self.assertEqual(fake_llm.calls, [])
 
     def test_hard_turn_limit_and_question_cap_enforced_in_python(self) -> None:
         turns = [
@@ -572,27 +682,27 @@ class TestConversationContextAndGrounding(unittest.TestCase):
                 ready_to_wrap_up=False,
                 assistant_reply=f"Noted update {idx}. What happened with item {idx}?",
             )
-            for idx in range(10)
+            for idx in range(8)
         ]
         fake_llm = SequencedFakeLLM(turns)
         state = JournalState()
         msgs = [{"role": "assistant", "content": "How did today go?"}]
-        for idx in range(10):
+        for idx in range(8):
             msgs.append({"role": "user", "content": f"Turn {idx}"})
             out, state, _ = run_chat_turn(msgs, state, db_path=self.db_path, llm=fake_llm)
             msgs.append({"role": "assistant", "content": out.assistant_reply})
 
-        self.assertEqual(state.turns_completed, 10)
-        self.assertLessEqual(state.questions_asked_count, 8)
+        self.assertEqual(state.turns_completed, 8)
+        self.assertLessEqual(state.questions_asked_count, 7)
         self.assertNotIn("?", msgs[-1]["content"])
         self.assertTrue(out.ready_to_wrap_up)
-        # Only the 5 in-scope turns updated tasks_worked_on; the 5 out_of_scope turns still counted toward 10.
-        self.assertEqual(len(state.tasks_worked_on), 5)
+        # Four out-of-scope turns count toward the cap without changing journal facts.
+        self.assertEqual(len(state.tasks_worked_on), 4)
 
-        # Prompt passed on turn 10 includes session budget tag and question history
-        self.assertIn('<session turn="10/10"', str(fake_llm.calls[-1][1].content))
+        # The final prompt includes the session budget and wrap-up flags.
+        self.assertIn('<session turn="8/8"', str(fake_llm.calls[-1][1].content))
 
-        # 11th call is hard-blocked in Python without calling the LLM
+        # The ninth call returns a wrap-up reply without contacting the provider.
         calls_before = len(fake_llm.calls)
         blocked_out, same_state, _ = run_chat_turn(
             msgs + [{"role": "user", "content": "One more turn"}],
@@ -600,32 +710,33 @@ class TestConversationContextAndGrounding(unittest.TestCase):
             db_path=self.db_path,
             llm=fake_llm,
         )
+        self.assertEqual(calls_before, 8)
         self.assertEqual(len(fake_llm.calls), calls_before)
         self.assertEqual(blocked_out.intent, "explicit_finish")
-        self.assertEqual(same_state.turns_completed, 10)
+        self.assertEqual(same_state.turns_completed, 8)
 
-        # 10 in-scope turns that all try to ask a question are capped at 8 questions
+        # In-scope replies may ask one follow-up each before the final turn.
         in_scope_turns = [
             TurnUnderstandingAndReply(
                 intent="reflection_input",
                 response_strategy="coach",
                 state_patch=StatePatch(add_tasks_worked_on=[f"Item {idx}"]),
                 ready_to_wrap_up=False,
-                assistant_reply=f"Noted {idx}. Next question {idx}?",
+                assistant_reply=f"Noted {idx}. Next question {idx}? Another question?",
             )
-            for idx in range(10)
+            for idx in range(8)
         ]
         q_llm = SequencedFakeLLM(in_scope_turns)
         q_state = JournalState()
         q_msgs = [{"role": "assistant", "content": "How did today go?"}]
-        for idx in range(10):
+        for idx in range(8):
             q_msgs.append({"role": "user", "content": f"Update {idx}"})
             q_out, q_state, _ = run_chat_turn(q_msgs, q_state, db_path=self.db_path, llm=q_llm)
             q_msgs.append({"role": "assistant", "content": q_out.assistant_reply})
-            if idx >= 8:
-                self.assertNotIn("?", q_out.assistant_reply)
-        self.assertEqual(q_state.questions_asked_count, 8)
-        self.assertEqual(q_state.turns_completed, 10)
+            self.assertEqual(q_out.assistant_reply.count("?"), int(idx < 7))
+            self.assertNotIn("Another question", q_out.assistant_reply)
+        self.assertEqual(q_state.questions_asked_count, 7)
+        self.assertEqual(q_state.turns_completed, 8)
         self.assertIn('no_questions="true"', str(q_llm.calls[-1][1].content))
         self.assertIn('final_turn="true"', str(q_llm.calls[-1][1].content))
 

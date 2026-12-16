@@ -15,10 +15,17 @@ from pathlib import Path
 
 from models import RateLimitSnapshot
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+
+
+def resolve_model(model=None):
+    """Keep old .env files on the same quota ledger as Google's replacement."""
+    name = (model or os.getenv("GEMINI_MODEL") or "").strip().removeprefix("models/")
+    return DEFAULT_GEMINI_MODEL if name in ("", "gemini-2.5-flash") else name
 
 KNOWN_GEMINI_PROFILES: dict[str, dict[str, int | None]] = {
-    "gemini-2.5-flash": {"tpm": 250000, "rpm": 15, "tpd": None, "rpd": 1000, "context": 1048576, "output": 65536},
+    # Local admission caps. Project-specific limits can be set in the environment.
+    DEFAULT_GEMINI_MODEL: {"tpm": 250000, "rpm": 15, "tpd": None, "rpd": 1000, "context": 1048576, "output": 65536},
     "gemini-2.5-flash-lite": {"tpm": 250000, "rpm": 15, "tpd": None, "rpd": 1000, "context": 1048576, "output": 65536},
     "gemini-2.5-pro": {"tpm": 125000, "rpm": 5, "tpd": None, "rpd": 250, "context": 1048576, "output": 65536},
     "gemini-2.0-flash": {"tpm": 1000000, "rpm": 15, "tpd": None, "rpd": 1500, "context": 1048576, "output": 8192},
@@ -64,7 +71,7 @@ class Limits:
 
     @classmethod
     def configured(cls, model):
-        normalized = str(model).removeprefix("models/")
+        normalized = resolve_model(model)
         profile = KNOWN_GEMINI_PROFILES.get(normalized)
         known = profile is not None
 
@@ -133,7 +140,7 @@ class Admission:
 class RateLimitController:
     def __init__(self, max_auto_wait_s=None, *, model=None, limits=None, path=None,
                  clock=time.time, sleep=time.sleep):
-        self.model = (model or os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).removeprefix("models/")
+        self.model = resolve_model(model)
         self.limits = limits or Limits.configured(self.model)
         self.clock, self.sleep = clock, sleep
         self.max_auto_wait_s = float(os.getenv("GEMINI_WAIT_TIMEOUT", "180")

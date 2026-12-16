@@ -140,8 +140,8 @@ class CommitmentUpdate(BaseModel):
 
 class StatePatch(BaseModel):
     add_tasks_worked_on: list[str] = Field(default_factory=list)
-    add_completed_tasks: list[str] = Field(default_factory=list)
-    add_incomplete_tasks: list[str] = Field(default_factory=list)
+    add_completed_tasks: list[str] = Field(default_factory=list, description="Work the user confirms is finished.")
+    add_incomplete_tasks: list[str] = Field(default_factory=list, description="Unfinished work, including tasks corrected from complete to unfinished.")
     add_time_spent: list[str] = Field(default_factory=list)
     add_distractions: list[str] = Field(default_factory=list)
     add_blockers: list[str] = Field(default_factory=list)
@@ -149,11 +149,11 @@ class StatePatch(BaseModel):
     add_priorities_tomorrow: list[str] = Field(default_factory=list)
     replace_priorities: bool = False
     add_deferred_priorities: list[str] = Field(default_factory=list)
-    add_commitments_made: list[str] = Field(default_factory=list)
+    add_commitments_made: list[str] = Field(default_factory=list, description="Actions the user explicitly commits to or accepts.")
     add_ongoing_projects: list[str] = Field(default_factory=list)
     add_user_goals: list[str] = Field(default_factory=list)
     add_preferences: list[str] = Field(default_factory=list)
-    remove_items: list[str] = Field(default_factory=list)
+    remove_items: list[str] = Field(default_factory=list, description="Superseded facts. Add the corrected facts to their appropriate fields as well.")
     commitment_updates: list[CommitmentUpdate] = Field(default_factory=list)
     day_type: DayType | None = None
     nothing_done_confirmed: bool | None = None
@@ -189,6 +189,7 @@ class JournalState(BaseModel):
     questions_asked: list[str] = Field(default_factory=list)
     advice_given: list[str] = Field(default_factory=list)
     earlier_turns_summary: list[str] = Field(default_factory=list)
+    needs_fact_review: bool = False
     turns_completed: int = 0
     questions_asked_count: int = 0
 
@@ -233,29 +234,38 @@ class TurnUnderstandingAndReply(BaseModel):
         return s if s in valid else "coach"
 
 
-class ActionItem(BaseModel):
+class SuggestedAction(BaseModel):
     action: str
-    rationale: str = ""
     estimated_duration: str | None = None
 
 
-class ReportNarrative(BaseModel):
-    """Compact LLM synthesis schema; factual lists come deterministically from JournalState."""
-
-    daily_overview: str
-    previous_commitment_review: list[str] = Field(default_factory=list)
-    important_observations: list[str] = Field(default_factory=list)
-    tomorrow_action_plan: list[ActionItem] = Field(default_factory=list)
+class ActionItem(SuggestedAction):
+    rationale: str = ""
 
 
-class RecoveredReport(ReportNarrative):
+class ReflectionGuidance(BaseModel):
+    """Optional recommendations generated from the journal."""
+
+    tomorrow_action_plan: list[SuggestedAction] = Field(default_factory=list)
+
+
+class ReflectionReview(ReflectionGuidance):
+    """Complete lists reconciled against the user's statements in chronological order."""
+
+    completed_tasks: list[str]
+    incomplete_tasks: list[str]
+    commitments_made: list[str]
+    priorities_tomorrow: list[str]
+    deferred_priorities: list[str]
+    time_spent: list[str]
+    blockers: list[str]
+    distractions: list[str]
+
+
+class RecoveredReport(ReflectionReview):
+    """Also recover other confirmed journal details after an unprocessed turn."""
+
     state_patch: StatePatch = Field(default_factory=StatePatch)
-
-
-class ReportSynthesis(ReportNarrative):
-    missing_accomplishments: list[str] = Field(default_factory=list)
-    missing_work_in_progress: list[str] = Field(default_factory=list)
-    missing_challenges: list[str] = Field(default_factory=list)
 
 
 class DailyReflectionReport(BaseModel):

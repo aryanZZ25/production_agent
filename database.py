@@ -1,5 +1,5 @@
 """
-database.py - Transactional SQLite storage for reflections, commitments, and memory.
+database.py - Transactional SQLite and PostgreSQL storage for reflections, commitments, and memory.
 
 Maintains full backward compatibility with legacy `reflections` rows while ensuring
 idempotent saves, transactional reflection-to-memory reconciliation on edits/deletes,
@@ -10,17 +10,19 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from models import items_match
+from models import items_conflict, items_match
 
 DB_PATH = str(Path(__file__).with_name("reflections.db"))
+journal_context = ContextVar("pluto_journal_path", default=None)
 
 
 def _resolve_db_path(db_path: str | Path | None = None) -> str:
-    return str(db_path) if db_path is not None else DB_PATH
+    return str(db_path) if db_path is not None else journal_context.get() or DB_PATH
 
 
 def normalize_key(text: str) -> str:
@@ -30,8 +32,12 @@ def normalize_key(text: str) -> str:
 
 
 def get_connection(db_path: str | Path | None = None) -> sqlite3.Connection:
-    """Return a SQLite connection with row factory and foreign keys enabled."""
-    conn = sqlite3.connect(_resolve_db_path(db_path))
+    """Open the current user's Supabase transaction or local SQLite journal."""
+    target = _resolve_db_path(db_path)
+    if target.startswith("supabase:"):
+        from supabase_backend import connect_journal
+        return connect_journal(target.removeprefix("supabase:"))
+    conn = sqlite3.connect(target)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
@@ -39,6 +45,8 @@ def get_connection(db_path: str | Path | None = None) -> sqlite3.Connection:
 
 def init_db(db_path: str | Path | None = None) -> None:
     """Create or safely migrate tables without modifying existing data."""
+    if _resolve_db_path(db_path).startswith("supabase:"):
+        return  # Hosted schema is installed by the versioned SQL migration.
     conn = get_connection(db_path)
     try:
         conn.execute(
@@ -168,11 +176,11 @@ def _add_commitment_tx(
         INSERT INTO commitments (
             reflection_id, text, normalized_key, source, status, postponed_count, note, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?) RETURNING id
         """,
         (reflection_id, cleaned, norm, source, status, note, ts, ts),
     )
-    return int(cur.lastrowid)
+    return int(cur.fetchone()["id"])
 
 
 def _update_commitment_status_tx(
@@ -250,17 +258,17 @@ def _link_and_upsert_memory_tx(
             INSERT INTO memory_items (
                 kind, content, normalized_key, source, mention_count, first_seen, last_seen, active
             )
-            VALUES (?, ?, ?, ?, 1, ?, ?, 1)
+            VALUES (?, ?, ?, ?, 1, ?, ?, 1) RETURNING id
             """,
             (kind, cleaned, norm, source, now_iso, now_iso),
         )
-        item_id = int(cur.lastrowid)
+        item_id = int(cur.fetchone()["id"])
 
     if reflection_id is not None:
         conn.execute(
             """
-            INSERT OR IGNORE INTO reflection_memory_links (reflection_id, memory_item_id, created_at)
-            VALUES (?, ?, ?)
+            INSERT INTO reflection_memory_links (reflection_id, memory_item_id, created_at)
+            VALUES (?, ?, ?) ON CONFLICT (reflection_id, memory_item_id) DO NOTHING
             """,
             (reflection_id, item_id, now_iso),
         )
@@ -351,7 +359,7 @@ def _extract_user_commitments_and_wip(state: Any, report: Any) -> tuple[list[str
     # Avoid adding an unfinished task if already tracked as an active commitment for this session
     dedup_wip: list[str] = []
     for w in wip_items:
-        if not any(items_match(w, uc) for uc in user_confirmed) and not any(items_match(w, d) for d in dedup_wip):
+        if not any(items_conflict(w, uc) for uc in user_confirmed) and not any(items_match(w, d) for d in dedup_wip):
             dedup_wip.append(w)
 
     return user_confirmed, dedup_wip
@@ -487,7 +495,7 @@ def save_reflection(
             INSERT INTO reflections (
                 date, responses, summary, wins, challenges, focus, created_at, submission_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
             """,
             (
                 date,
@@ -500,8 +508,9 @@ def save_reflection(
                 submission_id,
             ),
         )
+        saved_id = int(cur.fetchone()["id"])
         conn.commit()
-        return int(cur.lastrowid)
+        return saved_id
     finally:
         conn.close()
 
@@ -526,7 +535,8 @@ def save_reflection_with_memory(
     conn = get_connection(db_path)
     now_iso = datetime.now().isoformat()
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        if isinstance(conn, sqlite3.Connection):
+            conn.execute("BEGIN IMMEDIATE")
         if submission_id:
             existing = conn.execute(
                 "SELECT id FROM reflections WHERE submission_id = ?",
@@ -541,7 +551,7 @@ def save_reflection_with_memory(
             INSERT INTO reflections (
                 date, responses, summary, wins, challenges, focus, created_at, submission_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
             """,
             (
                 date,
@@ -554,7 +564,7 @@ def save_reflection_with_memory(
                 submission_id,
             ),
         )
-        ref_id = int(cur.lastrowid)
+        ref_id = int(cur.fetchone()["id"])
         _sync_session_memory_tx(conn, ref_id, state, report, now_iso, is_edit=False)
         conn.commit()
         return ref_id, True
@@ -620,7 +630,8 @@ def update_reflection_with_memory(
     conn = get_connection(db_path)
     now_iso = datetime.now().isoformat()
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        if isinstance(conn, sqlite3.Connection):
+            conn.execute("BEGIN IMMEDIATE")
         if responses is not None:
             conn.execute(
                 """
@@ -693,7 +704,7 @@ def get_reflection_count(db_path: str | Path | None = None) -> int:
     init_db(db_path)
     conn = get_connection(db_path)
     try:
-        return int(conn.execute("SELECT COUNT(*) FROM reflections").fetchone()[0])
+        return int(conn.execute("SELECT COUNT(*) AS total FROM reflections").fetchone()["total"])
     finally:
         conn.close()
 
@@ -703,7 +714,8 @@ def delete_reflection(reflection_id: int, db_path: str | Path | None = None) -> 
     init_db(db_path)
     conn = get_connection(db_path)
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        if isinstance(conn, sqlite3.Connection):
+            conn.execute("BEGIN IMMEDIATE")
         links = conn.execute(
             "SELECT memory_item_id FROM reflection_memory_links WHERE reflection_id = ?",
             (reflection_id,),
@@ -891,7 +903,8 @@ def sync_session_memory(
     conn = get_connection(db_path)
     now_iso = datetime.now().isoformat()
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        if isinstance(conn, sqlite3.Connection):
+            conn.execute("BEGIN IMMEDIATE")
         _sync_session_memory_tx(conn, reflection_id, state, report, now_iso, is_edit=False)
         conn.commit()
     except Exception:

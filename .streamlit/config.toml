@@ -1,0 +1,12 @@
+[server]
+enableStaticServing = true
+
+[client]
+showErrorDetails = "none"
+
+[theme]
+base = "dark"
+primaryColor = "#a9d8ff"
+backgroundColor = "#0c1020"
+secondaryBackgroundColor = "#1a2136"
+textColor = "#eff1fa"

@@ -6,16 +6,24 @@ __pycache__/
 
 # Environment variables
 .env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+*.sqlite3*
+*.db-journal
+*.db-wal
+*.db-shm
+supabase/.temp/
+supabase/.branches/
 
 # SQLite database
 reflections.db
+.pluto-accounts/
 
 # VS Code settings (optional)
 .vscode/
 
 # Python cache files
 *.pyc
-# Local Groq quota accounting
+# Legacy local quota accounting
 groq_budget.sqlite3*
-# Local Gemini quota accounting
-gemini_budget.sqlite3*

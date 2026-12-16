@@ -1,4 +1,4 @@
-"""Live 15-turn conversation + reflection generation benchmark using Gemini & DiagnosticsTracker."""
+"""Live Gemini conversation and reflection benchmark up to Pluto’s chat limit."""
 from __future__ import annotations
 
 import argparse
@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from database import add_commitment, init_db
 from llm import (
     LLMServiceError,
+    MAX_CONVERSATION_TURNS,
     generate_opening_message,
     generate_reflection_report,
     get_configured_model,
@@ -50,6 +51,7 @@ def main() -> int:
     pace = parser.parse_args().pace_seconds
     if pace < 0:
         parser.error("pace must be nonnegative")
+    turns = TURNS_15[:MAX_CONVERSATION_TURNS]
     reset_diagnostics()
     model = get_configured_model()
     effort = get_reasoning_effort(model)
@@ -63,7 +65,7 @@ def main() -> int:
         state = JournalState()
         msgs = [{"role": "assistant", "content": generate_opening_message(db)}]
 
-        for idx, text in enumerate(TURNS_15, 1):
+        for idx, text in enumerate(turns, 1):
             if idx > 1:
                 time.sleep(pace)
             msgs.append({"role": "user", "content": text})
@@ -115,7 +117,7 @@ def main() -> int:
         print("Action plan:", [(a.action, a.estimated_duration) for a in report.tomorrow_action_plan])
 
         diag = get_diagnostics_summary()
-        print("\n=== AGGREGATE DIAGNOSTICS (15 turns + 1 reflection) ===")
+        print(f"\n=== AGGREGATE DIAGNOSTICS ({len(turns)} turns + 1 reflection) ===")
         print(
             f"calls={diag.total_calls} retries={diag.total_retries} "
             f"in={diag.total_input_tokens} out={diag.total_output_tokens} "
@@ -125,10 +127,10 @@ def main() -> int:
         chat = [c for c in diag.calls if c.operation == "chat_turn"]
         reflection = [c for c in diag.calls if c.operation == "reflection_report"]
         print("Metrics:", json.dumps({
-            "pace_seconds": pace, "turns": len(TURNS_15),
-            "avg_input_per_turn": sum(c.input_tokens for c in chat)/len(TURNS_15),
-            "avg_output_per_turn": sum(c.output_tokens for c in chat)/len(TURNS_15),
-            "avg_turn_ms_including_wait": sum(c.latency_ms for c in chat)/len(TURNS_15),
+            "pace_seconds": pace, "turns": len(turns),
+            "avg_input_per_turn": sum(c.input_tokens for c in chat)/len(turns),
+            "avg_output_per_turn": sum(c.output_tokens for c in chat)/len(turns),
+            "avg_turn_ms_including_wait": sum(c.latency_ms for c in chat)/len(turns),
             "reflection_ms_including_wait": sum(c.latency_ms for c in reflection),
             "reflection_input": sum(c.input_tokens for c in reflection),
             "reflection_output": sum(c.output_tokens for c in reflection),

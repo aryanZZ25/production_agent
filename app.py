@@ -6,6 +6,7 @@ import uuid
 import os
 
 import streamlit as st
+from accounts import require_account, journal_path
 import streamlit.components.v1 as components
 
 from database import (
@@ -15,6 +16,7 @@ from database import (
     update_reflection_with_memory,
 )
 from llm import (
+    LLMServiceError,
     MAX_CONVERSATION_TURNS,
     DiagnosticsTracker,
     factual_reflection,
@@ -26,8 +28,13 @@ from llm import (
 )
 from models import ActionItem, DailyReflectionReport, JournalState, items_match
 from theme import (
+    PLANET,
     esc,
+    notice,
+    page_header,
+    waiting_html,
     inject_theme,
+    journal_access,
     render_bullets_card,
     render_result_card,
     render_sidebar,
@@ -36,9 +43,10 @@ from theme import (
 st.set_page_config(
     page_title="Pluto - Daily Reflection",
     layout="centered",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
 inject_theme()
+require_account()
 
 
 # ---------------------------------------------------------------- helpers
@@ -67,8 +75,8 @@ def init_session_state() -> None:
 
 def capacity_status(slot):
     def show(seconds):
-        slot.info(f"Pluto is waiting for available AI capacity. Your conversation and journal state "
-                  f"are preserved. Checking capacity again within {seconds} seconds.")
+        slot.markdown(waiting_html("Waiting for AI capacity. Your conversation is saved in this session. "
+                                   f"Checking again within {seconds} seconds."), unsafe_allow_html=True)
     return request_status(show, st.session_state.get("diagnostics"))
 
 
@@ -80,7 +88,7 @@ def scroll_to_latest() -> None:
     """Keep the newest message in view."""
     script = """<script>
     const doc = window.parent.document;
-    const main = doc.querySelector('[data-testid="stMain"]') || doc.querySelector('section.main');
+    const main = doc.querySelector(".stMain, section.main");
     if (main) main.scrollTo({ top: main.scrollHeight });
     </script>"""
     if hasattr(st, "iframe"):
@@ -90,19 +98,30 @@ def scroll_to_latest() -> None:
 
 
 # ---------------------------------------------------------------- renderers
-def render_message(role: str, content: str) -> None:
-    css = "user" if role == "user" else "ai"
-    inner = "user-text" if role == "user" else "ai-text"
+def render_message(role: str, content: str, *, newest: bool = False) -> None:
+    user = role == "user"
+    author = "You" if user else f"{PLANET} Pluto"
     st.markdown(
-        f'<div class="msg {css}"><div class="{inner}">{esc(content)}</div></div>',
+        f'<article class="msg {"user" if user else "ai"}{" new" if newest else ""}">'
+        f'<div class="author">{author}</div><div class="msg-body">{esc(content)}</div></article>',
         unsafe_allow_html=True,
     )
 
 
-TYPING_DOTS = (
-    '<div class="typing" role="status" aria-label="Pluto is thinking">'
-    "<span></span><span></span><span></span></div>"
-)
+def render_transcript() -> bool:
+    messages = st.session_state.messages
+    has_new = len(messages) > st.session_state.get("rendered_messages", 0)
+    for index, message in enumerate(messages):
+        render_message(message["role"], message["content"], newest=has_new and index == len(messages) - 1)
+    st.session_state.rendered_messages = len(messages)
+    return has_new
+
+
+def render_counter() -> None:
+    used = st.session_state.journal_state.turns_completed
+    pips = "".join(f'<i class="pip{" on" if i < used else ""}"></i>' for i in range(MAX_CONVERSATION_TURNS))
+    st.markdown(f'<div class="meter"><span class="pips" aria-hidden="true">{pips}</span>'
+                f'{used} of {MAX_CONVERSATION_TURNS} messages</div>', unsafe_allow_html=True)
 
 
 def render_context_pills() -> None:
@@ -124,27 +143,44 @@ def render_context_pills() -> None:
     if pills:
         html_pills = "".join(f'<span class="pill {tone}">{esc(lbl)}</span>' for tone, lbl in pills)
         st.markdown(f'<div class="progress">{html_pills}</div>', unsafe_allow_html=True)
-    else:
-        st.markdown(
-            '<div class="progress"><span>Share how your day went — Pluto adapts as you talk</span></div>',
-            unsafe_allow_html=True,
-        )
-
-
-def render_notice(title: str, message: str) -> None:
-    st.markdown(
-        f'<div class="notice"><b>{esc(title)}</b><br>{esc(message)}</div>',
-        unsafe_allow_html=True,
-    )
 
 
 def render_header() -> None:
     today = date.today()
-    st.markdown('<div class="page-title">Daily reflection</div>', unsafe_allow_html=True)
-    st.markdown(
-        f'<div class="page-date">{today.strftime("%A")}, {today.day} {today.strftime("%B %Y")}</div>',
-        unsafe_allow_html=True,
+    opening = (
+        st.session_state.phase == "chat"
+        and not user_message_count()
+        and not st.session_state.get("journal_input")
     )
+    page_header("Daily reflection", f"{today:%A} · {today.day} {today:%B %Y}", opening=opening)
+
+
+def render_dock(*, waiting: bool, at_turn_limit: bool = False, generating: bool = False) -> str:
+    retrying = st.session_state.pending_retry
+    placeholder = "Message Pluto…"
+    if generating:
+        placeholder = "Writing your reflection…"
+    elif waiting:
+        placeholder = "Pluto is thinking…"
+    elif retrying:
+        placeholder = "Retry the last reply to continue"
+    elif at_turn_limit:
+        placeholder = "You’ve reached the message limit"
+
+    with st.bottom.container(key="reflection_dock", gap=None):
+        submitted = st.chat_input(placeholder, key="report_wait" if generating else "journal_input",
+                                  disabled=waiting or retrying or at_turn_limit or generating)
+        with st.container(key="chat_tools", horizontal=True, horizontal_alignment="distribute",
+                          vertical_alignment="center", gap="xsmall"):
+            with st.container(width="content"):
+                render_counter()
+            if user_message_count() and not (waiting or retrying or generating or st.session_state.reflection_failed):
+                ready = st.session_state.ready_to_wrap_up
+                if st.button("Finish & generate reflection" if ready else "Finish reflection early",
+                             type="primary" if ready else "secondary", icon=":material/arrow_forward:"):
+                    st.session_state.phase = "generating"
+                    st.rerun()
+    return submitted.strip() if submitted else ""
 
 
 # ---------------------------------------------------------------- flow
@@ -153,10 +189,13 @@ def process_latest_user_turn() -> None:
     try:
         with capacity_status(st.empty()):
             turn_out, new_state, _ = run_chat_turn(
+                db_path=journal_path(st.session_state.account_identity[0]),
                 messages=st.session_state.messages,
                 journal_state=st.session_state.journal_state,
             )
         st.session_state.journal_state = new_state
+        if turn_out.intent == "out_of_scope":
+            st.session_state.messages[-1]["intent"] = "out_of_scope"
         st.session_state.pending_retry = False
         st.session_state.error = None
 
@@ -178,7 +217,7 @@ def process_latest_user_turn() -> None:
     except Exception as exc:
         st.session_state.pending_retry = True
         st.session_state.ready_to_wrap_up = False
-        st.session_state.error = str(exc)
+        st.session_state.error = str(exc) if isinstance(exc, LLMServiceError) else "Couldn’t complete this reply. Try again."
 
 
 def render_chat_phase() -> None:
@@ -187,15 +226,13 @@ def render_chat_phase() -> None:
         st.session_state.phase = "generating"
         st.rerun()
 
-    # Read input first so a new user message renders cleanly in order.
-    user_input = st.chat_input("Tell Pluto about your day, add a correction, or ask to wrap up...",
-                               disabled=st.session_state.pending_retry or at_turn_limit)
-    text = user_input.strip() if user_input else ""
-
+    waiting = bool(st.session_state.get("journal_input"))
+    text = render_dock(waiting=waiting, at_turn_limit=at_turn_limit)
     render_context_pills()
+    has_new = render_transcript()
 
     open_commitments = get_open_commitments(limit=4)
-    if open_commitments and user_message_count() == 0:
+    if open_commitments and user_message_count() == 0 and not text:
         with st.expander(f"Open commitments from earlier ({len(open_commitments)})", expanded=False):
             for c in open_commitments:
                 extra = f" · carried over {c['postponed_count']}x" if c.get("postponed_count") else ""
@@ -205,12 +242,9 @@ def render_chat_phase() -> None:
                     unsafe_allow_html=True,
                 )
 
-    for message in st.session_state.messages:
-        render_message(message["role"], message["content"])
-
     error = st.session_state.error
     if error:
-        render_notice("Couldn't reach Pluto right now.", error)
+        notice("Couldn't reach Pluto right now.", error)
 
     if st.session_state.reflection_failed:
         col_retry_ref, col_dismiss = st.columns([2, 1])
@@ -219,7 +253,7 @@ def render_chat_phase() -> None:
             st.session_state.error = None
             st.session_state.phase = "generating"
             st.rerun()
-        if col_dismiss.button("Keep chatting"):
+        if not at_turn_limit and col_dismiss.button("Keep chatting"):
             st.session_state.reflection_failed = False
             st.session_state.error = None
             st.rerun()
@@ -234,8 +268,8 @@ def render_chat_phase() -> None:
     if st.session_state.pending_retry:
         col_retry, col_gen = st.columns([1, 2])
         if col_retry.button("Retry last reply", type="primary"):
-            with st.spinner("Reconnecting..."):
-                process_latest_user_turn()
+            st.markdown(waiting_html("Retrying the last reply…"), unsafe_allow_html=True)
+            process_latest_user_turn()
             st.rerun()
         if user_message_count() >= 1 and col_gen.button("Generate reflection anyway"):
             st.session_state.pending_retry = False
@@ -250,28 +284,23 @@ def render_chat_phase() -> None:
         last_msg = st.session_state.messages[-1] if st.session_state.messages else None
         if not (last_msg and last_msg["role"] == "user" and last_msg["content"] == text):
             st.session_state.messages.append({"role": "user", "content": text})
-            render_message("user", text)
-        typing_slot = st.empty()
-        typing_slot.markdown(f'<div class="msg ai">{TYPING_DOTS}</div>', unsafe_allow_html=True)
+            render_message("user", text, newest=True)
+            st.session_state.rendered_messages = len(st.session_state.messages)
+        st.markdown(waiting_html("Pluto is thinking…"), unsafe_allow_html=True)
+        scroll_to_latest()
         process_latest_user_turn()
         st.rerun()
 
-    if user_message_count() >= 1 and not st.session_state.pending_retry and not st.session_state.reflection_failed:
-        btn_type = "primary" if st.session_state.ready_to_wrap_up else "secondary"
-        btn_label = "Finish & generate reflection" if st.session_state.ready_to_wrap_up else "Finish reflection early"
-        if st.button(btn_label, type=btn_type):
-            st.session_state.phase = "generating"
-            st.rerun()
-
-    scroll_to_latest()
+    if has_new and user_message_count():
+        scroll_to_latest()
 
 
 def render_generating_phase() -> None:
-    for message in st.session_state.messages:
-        render_message(message["role"], message["content"])
+    render_transcript()
+    render_dock(waiting=False, generating=True)
     status = st.empty()
     status.markdown(
-        f'<div class="working">{TYPING_DOTS}<span>Synthesizing your reflection &amp; action plan</span></div>',
+        waiting_html("Writing your reflection and action plan…"),
         unsafe_allow_html=True,
     )
     scroll_to_latest()
@@ -288,7 +317,7 @@ def render_generating_phase() -> None:
         st.session_state.phase = "result"
     except Exception as exc:
         st.session_state.reflection_failed = True
-        st.session_state.error = str(exc)
+        st.session_state.error = str(exc) if isinstance(exc, LLMServiceError) else "Couldn’t generate your reflection. Try again."
         st.session_state.phase = "chat"
     st.rerun()
 
@@ -335,7 +364,7 @@ def render_action_plan_card(items: list[ActionItem]) -> None:
         )
     st.markdown(
         '<div class="result focus">'
-        '<div class="result-label">Tomorrow\'s recommended action plan</div>'
+        '<div class="result-label">Pluto’s recommendations</div>'
         f'<div class="result-text">{"".join(blocks)}</div></div>',
         unsafe_allow_html=True,
     )
@@ -376,15 +405,6 @@ def render_edit_form(report: DailyReflectionReport) -> None:
         updated_report.work_in_progress = _lines(wip_txt)
         updated_report.challenges_and_distractions = _lines(challenges_txt)
         updated_report.commitments_to_track = _lines(commitments_txt)
-
-        if updated_report.commitments_to_track:
-            if not updated_report.tomorrow_action_plan:
-                updated_report.tomorrow_action_plan = [
-                    ActionItem(action=c, rationale="User-edited priority")
-                    for c in updated_report.commitments_to_track
-                ]
-        else:
-            updated_report.tomorrow_action_plan = []
 
         # Reconcile session state with user edits so memory/commitments stay accurate
         edited_state = st.session_state.journal_state.model_copy(deep=True)
@@ -437,8 +457,6 @@ def render_result_phase() -> None:
     report: DailyReflectionReport | None = st.session_state.report
     if not report:
         return
-    save_current_reflection(report)
-
     answers = user_message_count()
     st.markdown(
         '<div class="status"><span class="status-dot"></span><span>Saved to memory &amp; history</span>'
@@ -446,14 +464,15 @@ def render_result_phase() -> None:
         unsafe_allow_html=True,
     )
 
-    render_result_card("Daily overview", report.daily_overview, kind="summary")
+    render_result_card("Daily overview", report.daily_overview, kind="summary" if st.session_state.get("report_presented") else "summary enter")
+    st.session_state.report_presented = True
 
     if report.actual_accomplishments or report.work_in_progress:
         col_left, col_right = st.columns(2, gap="large")
         with col_left:
-            render_bullets_card("Actual accomplishments", report.actual_accomplishments, tone="sage")
+            render_bullets_card("Completed work", report.actual_accomplishments, tone="sage")
         with col_right:
-            render_bullets_card("Work still in progress", report.work_in_progress, tone="ice")
+            render_bullets_card("Work in progress", report.work_in_progress, tone="ice")
 
     render_bullets_card("Challenges & distractions", report.challenges_and_distractions, tone="amber")
     render_bullets_card("Previous commitment review", report.previous_commitment_review, tone="ice")
@@ -461,10 +480,8 @@ def render_result_phase() -> None:
     render_bullets_card("Lessons learned", report.lessons_learned, tone="sage")
     render_bullets_card("Observations", report.important_observations, tone="amber")
 
-    if report.tomorrow_action_plan:
-        render_action_plan_card(report.tomorrow_action_plan)
-    elif report.commitments_to_track:
-        render_bullets_card("Tomorrow's commitments", report.commitments_to_track, tone="ice")
+    render_bullets_card("Your confirmed commitments", report.commitments_to_track, kind="confirmed")
+    render_action_plan_card(report.tomorrow_action_plan)
 
     with st.expander("Edit or correct reflection", expanded=False):
         render_edit_form(report)
@@ -476,6 +493,8 @@ def render_result_phase() -> None:
     st.markdown("<br>", unsafe_allow_html=True)
     if st.button("Start a new reflection", type="primary"):
         for key in [
+            "rendered_messages",
+            "report_presented",
             "diagnostics",
             "messages",
             "journal_state",
@@ -494,8 +513,11 @@ def render_result_phase() -> None:
 
 
 # ---------------------------------------------------------------- page
-init_db()
-render_sidebar()
+with journal_access():
+    init_db()
+    if st.session_state.get("phase") == "result" and st.session_state.get("report"):
+        save_current_reflection(st.session_state.report)
+render_sidebar("reflection")
 init_session_state()
 if os.getenv("PLUTO_DIAGNOSTICS", "").lower() in ("1", "true", "yes"):
     if "diagnostics" not in st.session_state:
@@ -505,13 +527,15 @@ if os.getenv("PLUTO_DIAGNOSTICS", "").lower() in ("1", "true", "yes"):
 render_header()
 
 if st.session_state.phase == "start":
-    opening = generate_opening_message()
+    with journal_access():
+        opening = generate_opening_message()
     st.session_state.messages.append({"role": "assistant", "content": opening})
     st.session_state.phase = "chat"
     st.rerun()
 
 if st.session_state.phase == "chat":
-    render_chat_phase()
+    with journal_access():
+        render_chat_phase()
 
 if st.session_state.phase == "generating":
     render_generating_phase()
