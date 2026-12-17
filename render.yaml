@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: pluto-api
+    name: pluto-prod
     runtime: python
     plan: free
     autoDeployTrigger: commit
