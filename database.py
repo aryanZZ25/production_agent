@@ -19,7 +19,6 @@ from typing import Any
 from models import items_conflict, items_match
 
 DB_PATH = str(Path(__file__).with_name("reflections.db"))
-journal_context = ContextVar("pluto_journal_path", default=None)
 _read_session: ContextVar[dict[str, Any] | None] = ContextVar("pluto_read_session", default=None)
 
 
@@ -55,7 +54,7 @@ def journal_session(db_path: str | Path | None = None):
 
 
 def _resolve_db_path(db_path: str | Path | None = None) -> str:
-    return str(db_path) if db_path is not None else journal_context.get() or DB_PATH
+    return str(db_path) if db_path is not None else DB_PATH
 
 
 def normalize_key(text: str) -> str:

@@ -44,6 +44,7 @@ def compute_analytics(
     db_path: str | Path | None = None,
     today: date | None = None,
     reflections: list[dict[str, Any]] | None = None,
+    commitments: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
     Compute deterministic analytics separating:
@@ -55,7 +56,8 @@ def compute_analytics(
     with journal_session(db_path):
         if reflections is None:
             reflections = get_all_reflections(db_path=db_path)
-        commitments = get_all_commitments(db_path=db_path)
+        if commitments is None:
+            commitments = get_all_commitments(db_path=db_path)
         all_memory = get_memory_items(active_only=True, limit=200, db_path=db_path)
     by_kind: dict[str, list[dict[str, Any]]] = {}
     for item in all_memory:

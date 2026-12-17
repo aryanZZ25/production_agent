@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: pluto-api
+    runtime: python
+    plan: starter
+    autoDeployTrigger: "off"
+    buildCommand: >-
+      pip install -r requirements.txt &&
+      npm ci --prefix frontend --include=dev &&
+      npm run build --prefix frontend
+    startCommand: uvicorn api:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /health
+    disk:
+      name: pluto-state
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "24.12.0"
+      - key: PLUTO_DATA_DIR
+        value: /var/data/accounts
+      - key: GEMINI_BUDGET_DB
+        value: /var/data/gemini_budget.sqlite3
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: SUPABASE_DB_URL
+        sync: false

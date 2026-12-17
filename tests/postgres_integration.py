@@ -9,10 +9,13 @@ from uuid import uuid4
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
-from streamlit.testing.v1 import AppTest
+from tempfile import TemporaryDirectory
+from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+import api
+import auth
 import database as db
 from models import JournalState
 
@@ -85,17 +88,15 @@ class HostedJournalTests(unittest.TestCase):
                 return {"access_token": "test", "refresh_token": "test", "expires_in": 3600}
             return {"id": self.bob, "email": "reader@example.com"}
 
-        with patch("supabase_backend.auth_request", side_effect=provider):
-            app = AppTest.from_file("app.py", default_timeout=30).run()
-            app.text_input[0].set_value("reader@example.com")
-            app.text_input[1].set_value("test password")
-            app.button[0].click().run()
-            self.assertFalse(app.exception)
-            self.assertTrue(app.chat_input)
-            for page in ("pages/history.py", "pages/insights.py"):
-                app.switch_page(page).run()
-                self.assertFalse(app.exception)
-                self.assertTrue(any(btn.label == "Sign out" for btn in app.button))
+        with TemporaryDirectory() as tmp, patch.object(auth, "DATA_DIR", Path(tmp)), \
+                patch("supabase_backend.auth_request", side_effect=provider):
+            client = TestClient(api.app, headers={"X-Pluto": str(uuid4())})
+            result = client.post("/api/login", json={"username": "reader@example.com", "password": "test password"})
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(client.get("/api/reflection").json()["turns"], 0)
+            self.assertEqual(client.get("/api/journal").status_code, 200)
+            self.assertEqual(client.post("/api/logout").status_code, 200)
+            self.assertEqual(client.get("/api/journal").status_code, 401)
 
 
 if __name__ == "__main__":
