@@ -2,86 +2,92 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.svg">
-    <img alt="Pluto: AI daily reflection and accountability coach" src="docs/assets/banner-dark.svg" width="100%">
+    <img alt="Pluto — AI daily reflection and accountability coach" src="docs/assets/banner-dark.svg" width="100%">
   </picture>
 </p>
 
+<h3 align="center">Talk through your day. Track what actually happens.</h3>
+
 <p align="center">
-  <b>Pluto</b> turns a short daily conversation into a structured reflection, then tracks<br>
-  your commitments, streaks, and postponements across days. It runs locally; only the model call leaves your machine.
+  <b>Pluto</b> is a local-first AI reflection and accountability coach that turns short daily conversations<br>
+  into structured reflections, tracked commitments, and honest multi-day analytics.<br>
+  <i>Everything stays on your machine — only the model call leaves.</i>
 </p>
 
 <p align="center">
-  <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-9fd3e6?style=flat-square&labelColor=181a2c">
-  <img alt="Streamlit" src="https://img.shields.io/badge/UI-Streamlit-9fd3e6?style=flat-square&labelColor=181a2c">
-  <img alt="LangGraph" src="https://img.shields.io/badge/Orchestration-LangGraph-9fd3e6?style=flat-square&labelColor=181a2c">
-  <img alt="Gemini" src="https://img.shields.io/badge/LLM-Gemini-9fd3e6?style=flat-square&labelColor=181a2c">
-  <img alt="SQLite" src="https://img.shields.io/badge/Storage-SQLite-9fd3e6?style=flat-square&labelColor=181a2c">
+  <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white">
+  <img alt="Streamlit" src="https://img.shields.io/badge/Streamlit-UI-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white">
+  <img alt="LangGraph" src="https://img.shields.io/badge/LangGraph-Orchestration-1C3C3C?style=for-the-badge&logo=langchain&logoColor=white">
+  <img alt="Gemini" src="https://img.shields.io/badge/Gemini-LLM-4285F4?style=for-the-badge&logo=googlegemini&logoColor=white">
+  <img alt="SQLite" src="https://img.shields.io/badge/SQLite-Local_DB-003B57?style=for-the-badge&logo=sqlite&logoColor=white">
 </p>
 
 <p align="center">
-  <a href="#why-pluto">Why Pluto</a> &nbsp;·&nbsp;
-  <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
-  <a href="#how-a-turn-works">How a turn works</a> &nbsp;·&nbsp;
-  <a href="#technical-highlights">Technical highlights</a> &nbsp;·&nbsp;
-  <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
-  <a href="#configuration">Configuration</a> &nbsp;·&nbsp;
-  <a href="#testing">Testing</a> &nbsp;·&nbsp;
-  <a href="#limitations">Limitations</a>
+  <a href="#-why-pluto">Why Pluto</a> &nbsp;·&nbsp;
+  <a href="#-features">Features</a> &nbsp;·&nbsp;
+  <a href="#-architecture">Architecture</a> &nbsp;·&nbsp;
+  <a href="#-engineering-highlights">Engineering</a> &nbsp;·&nbsp;
+  <a href="#-quick-start">Quick Start</a> &nbsp;·&nbsp;
+  <a href="#-configuration">Configuration</a> &nbsp;·&nbsp;
+  <a href="#-testing">Testing</a>
 </p>
 
 ---
 
-## Why Pluto
+## 💡 Why Pluto?
 
-A free-form AI chat is a poor system of record. What you promised on Tuesday is buried in scrollback by Friday, and the model is free to improvise facts about your day. A fixed form avoids that but feels like filling in a timesheet.
+Free-form AI chats make terrible systems of record. What you promised on Tuesday is buried in scrollback by Friday, and the model is free to hallucinate facts about your week. Fixed forms solve that—but feel like filling out a timesheet.
 
-Pluto keeps the conversation and adds a ledger underneath it. Each message updates a typed `JournalState`. Commitments, memory, and analytics live in SQLite. The model interprets and writes; Python owns the facts.
+Pluto keeps the natural conversation and puts a **deterministic ledger** underneath it.
 
-| Concern | Owner |
-|---|---|
-| Reading a message, classifying intent, drafting a reply, proposing a sparse state patch | **Gemini**, one structured call per turn |
-| Merging the patch, de-duplicating, resolving corrections, enforcing the 10-turn and 8-question caps | **Python** (`apply_state_patch`, `llm.py`) |
-| Accomplishments, work in progress, challenges, and lessons in the final report | **Python**, assembled from `JournalState` |
-| Overview, observations, and tomorrow's action plan | **Gemini**, as a narrative layer over the facts |
-| Streaks, completion rates, repeated postponements | **Python** (`analytics.py`) |
-| Weekly review prose | **Gemini**, given computed statistics and recent reflections |
-| Whether a Gemini request may be sent right now | **SQLite admission controller** (`gemini_budget.py`) |
+> [!IMPORTANT]
+> **Core Principle — The LLM interprets and writes; Python owns the facts.**
+> Every message updates a typed `JournalState`. Commitments, memory, streaks, and quota accounting live in SQLite—never in prompt memory.
 
----
-
-## Key capabilities
-
-| Capability | What it does | Code |
-|---|---|---|
-| **Guided daily reflection** | Multi-turn chat that tracks accomplishments, priorities, challenges, learnings, and commitments. Produces a structured `DailyReflectionReport`. | `app.py` `llm.py` |
-| **History and commitments** | Browse, edit, or delete past reflections. Manage commitments (`pending`, `partial`, `completed`, `postponed`, `dropped`) and long-term memory items. | `pages/history.py` |
-| **Analytics and weekly review** | Distinct reflection days, current and longest streaks, last-7 vs previous-7 activity, commitment completion, repeated postponements, and a grounded weekly review. | `analytics.py` `pages/insights.py` |
-| **Quota-aware Gemini calls** | Cross-process admission control for TPM, RPM, RPD, and TPD limits with a utilization margin and `Retry-After` handling. | `gemini_budget.py` |
-| **Local persistence** | SQLite with idempotent saves and provenance-aware memory retrieval. | `database.py` |
+| Responsibility | Owner | Implementation |
+| :--- | :--- | :--- |
+| Intent classification, reply drafting, sparse `StatePatch` | **Gemini** | Single structured call per turn |
+| Patch merging, deduplication, conflict resolution, turn/question caps | **Python** | `apply_state_patch` in `llm.py` |
+| Factual report sections (wins, WIP, challenges, lessons) | **Python** | Assembled directly from `JournalState` |
+| Daily overview, observations, and tomorrow's plan | **Gemini** | Narrative layer grounded on facts |
+| Streaks, completion rates, repeated postponements | **Python** | `analytics.py` |
+| Grounded weekly review prose | **Gemini** | Generated from computed stats + recent logs |
+| Request admission, RPM/TPM/RPD/TPD pacing | **SQLite** | Cross-process controller (`gemini_budget.py`) |
 
 ---
 
-## Architecture
+## ✨ Features
+
+| Feature | What It Does | Module |
+| :--- | :--- | :--- |
+| **Guided Daily Reflection** | Multi-turn chat that captures accomplishments, priorities, distractions, learnings, and commitments into a structured `DailyReflectionReport`. | `app.py`, `llm.py` |
+| **History & Commitments** | Browse, edit, or delete past reflections. Track commitments across states (`pending`, `partial`, `completed`, `postponed`, `dropped`) and manage long-term memory items. | `pages/history.py` |
+| **Honest Analytics & Weekly Review** | Tracks distinct reflection days, current/longest streaks, 7-day rolling trends, commitment completion, repeated postponements, and AI-synthesized weekly reviews. | `analytics.py`, `pages/insights.py` |
+| **Quota-Aware Gemini Calls** | Cross-process SQLite admission controller enforcing TPM, RPM, RPD, and TPD limits with utilization margins and `Retry-After` handling. | `gemini_budget.py` |
+| **Local-First Persistence** | SQLite storage with idempotent transactional saves, in-place schema migrations, and provenance-aware memory retrieval. | `database.py` |
+
+---
+
+## 🏗️ Architecture
 
 ```mermaid
 flowchart LR
   subgraph UI["Streamlit UI"]
-    A["app.py<br/>reflection chat"]
-    H["pages/history.py<br/>history, commitments, memory"]
-    I["pages/insights.py<br/>analytics, weekly review"]
+    A["app.py<br/>Reflection Chat"]
+    H["pages/history.py<br/>History, Commitments, Memory"]
+    I["pages/insights.py<br/>Analytics & Weekly Review"]
   end
 
   subgraph ENGINE["llm.py"]
-    G["LangGraph conversation graph<br/>retrieve_context, process_turn, update_state"]
-    R["Report synthesis"]
-    W["Weekly insights"]
+    G["LangGraph Pipeline<br/>retrieve_context → process_turn → update_state"]
+    R["Report Synthesis"]
+    W["Weekly Insights"]
   end
 
-  AN["analytics.py<br/>deterministic statistics"]
+  AN["analytics.py<br/>Deterministic Stats"]
   DB[("reflections.db<br/>reflections, commitments,<br/>memory_items, links")]
-  B["gemini_budget.py<br/>admission control"]
-  BQ[("gemini_budget.sqlite3<br/>usage, quota")]
+  B["gemini_budget.py<br/>Admission Control"]
+  BQ[("gemini_budget.sqlite3<br/>Usage & Quota Ledger")]
   GEM(["Gemini API"])
 
   A --> G
@@ -100,13 +106,11 @@ flowchart LR
   B --> GEM
 ```
 
-`models.py` holds the Pydantic schemas shared by every layer (`JournalState`, `StatePatch`, `TurnUnderstandingAndReply`, `DailyReflectionReport`, `InsightsSynthesis`). `theme.py` provides the Streamlit styling.
+Shared Pydantic schemas live in `models.py` (`JournalState`, `StatePatch`, `TurnUnderstandingAndReply`, `DailyReflectionReport`, `InsightsSynthesis`). Custom Streamlit styling lives in `theme.py`.
 
----
+### 🔄 How a Turn Works
 
-## How a turn works
-
-Each chat turn is a three-node LangGraph run with exactly one model call.
+Each chat turn runs a three-node LangGraph graph with **exactly one model call**:
 
 ```mermaid
 sequenceDiagram
@@ -115,97 +119,90 @@ sequenceDiagram
   participant UI as app.py
   participant G as LangGraph
   participant DB as reflections.db
-  participant B as Budget controller
+  participant B as Budget Controller
   participant M as Gemini
 
-  U->>UI: message
-  UI->>G: messages and JournalState
-  G->>DB: retrieve_context (bounded, keyword-ranked memory)
-  DB-->>G: open commitments, goals, recurring patterns
-  G->>B: acquire (up to 3 prompt variants, output cap)
-  B-->>G: reservation for the richest prompt that fits
-  G->>M: process_turn (one structured call)
+  U->>UI: Send message
+  UI->>G: Messages + JournalState
+  G->>DB: retrieve_context (bounded, keyword-ranked)
+  DB-->>G: Open commitments, goals, recurring patterns
+  G->>B: acquire (up to 3 prompt variants + output cap)
+  B-->>G: Reservation for richest prompt that fits
+  G->>M: process_turn (1 structured call)
   M-->>G: TurnUnderstandingAndReply
   G->>B: settle with measured token usage
   G->>G: update_state (apply patch, enforce caps)
-  G-->>UI: reply and updated JournalState
+  G-->>UI: Reply + updated JournalState
 ```
 
-When you finish, a second call (`generate_reflection_report`) writes only the narrative parts. The factual sections are assembled from `JournalState`. The transcript is attached to that call only when the state is missing facts, for example when the last message was never processed because the API failed.
+When you finish, `generate_reflection_report` makes a second call strictly for the narrative layer—the factual sections are assembled directly from `JournalState`. The raw transcript is attached only if state is missing facts (e.g., after an API failure on the final turn).
 
 <details>
-<summary><b>What a saved reflection contains</b></summary>
+<summary><b>📄 See what a saved reflection contains</b></summary>
 
 <br>
 
-| Report field | Source |
-|---|---|
-| `actual_accomplishments`, `work_in_progress`, `challenges_and_distractions`, `lessons_learned`, `time_spent` | `JournalState`, merged and de-conflicted in Python |
-| `commitments_to_track` | Only commitments and priorities the user stated or accepted; unaccepted suggestions are excluded |
+| Report Field | Source of Truth |
+| :--- | :--- |
+| `actual_accomplishments`, `work_in_progress`, `challenges_and_distractions`, `lessons_learned`, `time_spent` | `JournalState` — merged and de-conflicted in Python |
+| `commitments_to_track` | Only commitments/priorities explicitly stated or accepted by the user (unaccepted AI suggestions are excluded) |
 | `daily_overview`, `important_observations`, `previous_commitment_review` | Gemini (`ReportNarrative`) |
-| `tomorrow_action_plan` | Gemini; durations are labelled as estimates in code |
+| `tomorrow_action_plan` | Gemini (durations are explicitly labeled as estimates in code) |
 
-Reflections are stored with the full `report` and `state` as JSON in `responses`, plus flattened `summary`, `wins`, `challenges`, and `focus` columns.
+Reflections are stored with the full `report` and `state` JSON in `responses`, alongside flattened `summary`, `wins`, `challenges`, and `focus` columns for fast querying.
 
 </details>
 
 ---
 
-## Technical highlights
+## ⚙️ Engineering Highlights
 
-**One structured call per turn.** Intent, response strategy, a sparse `StatePatch`, and the reply come back in a single `TurnUnderstandingAndReply`. Python applies the patch deterministically, so state never depends on the model re-reading its own transcript.
-
-**Limits enforced in code, not in the prompt.** The 10-turn and 8-question caps, trailing-question stripping, and wrap-up flags are applied after the model responds. Prompt drift cannot exceed them. Off-topic or injection-style messages are classified `out_of_scope`: they count toward the turn cap but leave state and memory untouched.
-
-**Bounded prompts.** The model sees a compact projection of state, the last four messages, and at most one older user message when it is relevant to the current one. Memory retrieval is capped: up to 4 open commitments, up to 2 keyword-matched projects and goals, recurring distractions and challenges seen on at least 2 distinct days, and at most 2 reflections.
-
-**Schema-first output with fallbacks.** Structured calls try `json_schema`, then `function_calling`, then `json_mode`, stepping down on validation or format errors. Rate-limit errors back off using provider hints; transient server errors retry with exponential delay; everything else surfaces as a user-safe `LLMServiceError`.
-
-**Failure keeps your work.** If a turn fails, the conversation and `JournalState` are preserved and the turn can be retried. If the report call fails, you can retry, keep chatting, or accept a factual reflection that `factual_reflection` builds from state alone.
-
-**Idempotent, transactional saves.** `save_reflection_with_memory` runs under `BEGIN IMMEDIATE`, keyed by a per-session `submission_id`, so a replayed save returns the existing row. Commitments and memory are reconciled in the same transaction; edits re-reconcile instead of duplicating.
-
-**Honest analytics.** Streaks count distinct calendar days, so several reflections on one day do not inflate them. A rest day counts only if no work was logged that day. Commitment completion uses user-stated commitments as its denominator; unfinished tasks are tracked separately. Multi-day patterns require at least two distinct days.
+- **One Structured Call per Turn** — Intent, response strategy, a sparse `StatePatch`, and the user reply return in a single `TurnUnderstandingAndReply`. State never depends on the LLM re-reading its own transcript.
+- **Guardrails in Code, Not Prompts** — The 10-turn limit, 8-question cap, trailing-question stripping, and wrap-up flags are enforced post-response in Python. Off-topic or injection-style inputs are classified `out_of_scope`—counting toward the turn cap while leaving state and memory untouched.
+- **Bounded Context & Memory** — Prompts receive a compact state projection, the last 4 messages, and at most 1 relevant older message. Memory retrieval is strictly capped (≤ 4 open commitments, ≤ 2 keyword-matched goals/projects, recurring patterns seen on ≥ 2 distinct days, ≤ 2 reflections).
+- **Schema-First Fallbacks** — Structured outputs cascade through `json_schema` → `function_calling` → `json_mode` on format/validation errors. Rate limits back off via provider hints; transient errors retry exponentially; failures surface as user-safe `LLMServiceError` exceptions.
+- **Zero Lost Work on Failure** — If a turn fails, the conversation and `JournalState` stay intact for retry. If report synthesis fails, you can retry, keep chatting, or save a deterministic `factual_reflection` built purely from state.
+- **Idempotent Transactional Saves** — `save_reflection_with_memory` executes under `BEGIN IMMEDIATE` keyed by a per-session `submission_id`. Replayed saves return the existing row; edits reconcile commitments and memory in place without duplicates.
+- **Honest Analytics** — Streaks count distinct calendar days (multiple logs in one day cannot inflate them). Rest days count only when no work is logged. Commitment completion uses user-stated commitments as the denominator, and multi-day patterns require ≥ 2 distinct days.
 
 <details>
-<summary><b>Gemini admission control, in detail</b></summary>
+<summary><b>🚦 Deep Dive: SQLite Admission Control for Gemini Quotas</b></summary>
 
 <br>
 
-Before any request is sent, `RateLimitController.acquire` runs inside a `BEGIN IMMEDIATE` SQLite transaction, so concurrent Pluto processes sharing one budget file cannot overspend.
+Before any request leaves your machine, `RateLimitController.acquire` runs inside a `BEGIN IMMEDIATE` SQLite transaction so concurrent Pluto processes sharing one budget file cannot overspend.
 
 ```mermaid
 flowchart TD
-  A["acquire: prompt variants and output cap"] --> B{"BEGIN IMMEDIATE<br/>read usage and quota"}
+  A["acquire: prompt variants + output cap"] --> B{"BEGIN IMMEDIATE<br/>read usage & quota"}
   B --> C{"Daily request or<br/>token quota left?"}
-  C -- no --> X["DailyQuotaError"]
-  C -- yes --> D{"A prompt variant fits within<br/>TPM x utilization minus reserve,<br/>RPM, and cooldown?"}
-  D -- no --> E["Wait for the earliest window to free<br/>(on_wait callback updates the UI)"]
+  C -- No --> X["DailyQuotaError"]
+  C -- Yes --> D{"A prompt variant fits within<br/>TPM × utilization − reserve,<br/>RPM, and cooldown?"}
+  D -- No --> E["Wait for earliest window<br/>(on_wait callback updates UI)"]
   E --> B
-  E -- "waited past GEMINI_WAIT_TIMEOUT" --> T["LLMServiceError<br/>conversation preserved"]
-  D -- yes --> F["Insert reservation row<br/>choose richest fitting prompt"]
-  F --> G["Request guard: model and<br/>maxOutputTokens must match reservation"]
-  G --> H["Gemini call"]
-  H --> I["settle: replace the estimate<br/>with measured usage"]
-  H -- "HTTP 429" --> J["penalize: set cooldown or daily_until,<br/>honour Retry-After"]
+  E -- "Exceeded GEMINI_WAIT_TIMEOUT" --> T["LLMServiceError<br/>(conversation preserved)"]
+  D -- Yes --> F["Insert reservation row<br/>pick richest fitting prompt"]
+  F --> G["Request guard: verify model &<br/>maxOutputTokens match reservation"]
+  G --> H["Gemini API Call"]
+  H --> I["settle: replace estimate<br/>with measured token usage"]
+  H -- "HTTP 429" --> J["penalize: set cooldown / daily_until,<br/>honor Retry-After"]
 ```
 
-- Chat turns hold back `GEMINI_REFLECTION_RESERVE` tokens so the final report can still be admitted. The report call itself skips that reserve.
-- Each reservation is held through a lease based on the request timeout. If the owning process has died, the lease is not extended and the row ages out like ordinary usage.
-- When a response carries `x-ratelimit-*` or `Retry-After` headers, the controller reconciles its local balances with them, holding back overlapping in-flight calls.
-- Known model profiles (`gemini-2.5-flash`, `-flash-lite`, `-pro`, `gemini-2.0-flash`, and the `-latest` aliases) ship with default limits; every value can be overridden in `.env`.
-- If a request cannot fit even with the most compact prompt, Pluto raises an error that points to the factual-reflection option, and the conversation is preserved.
+- **Final-report reserve:** Chat turns hold back `GEMINI_REFLECTION_RESERVE` tokens so the end-of-session report can still be admitted.
+- **Crash-safe leases:** Reservations expire automatically if the owning process dies.
+- **Header reconciliation:** `x-ratelimit-*` and `Retry-After` response headers reconcile local balances automatically.
+- **Built-in model profiles:** Ships with defaults for `gemini-2.5-flash`, `-flash-lite`, `-pro`, `gemini-2.0-flash`, and `-latest` aliases—all overridable via `.env`.
 
 </details>
 
 <details>
-<summary><b>Data model</b></summary>
+<summary><b>🗄️ Deep Dive: SQLite Data Model</b></summary>
 
 <br>
 
 ```mermaid
 erDiagram
-  reflections ||--o{ commitments : "reflection_id, SET NULL on delete"
+  reflections ||--o{ commitments : "reflection_id (SET NULL on delete)"
   reflections ||--o{ reflection_memory_links : "CASCADE on delete"
   memory_items ||--o{ reflection_memory_links : "CASCADE on delete"
 
@@ -235,36 +232,22 @@ erDiagram
   }
 ```
 
-`init_db` migrates older databases in place: it adds the `submission_id` column and its partial unique index if they are missing.
+`init_db` handles in-place migrations for older databases, automatically adding `submission_id` and its partial unique index if absent.
 
 </details>
 
 ---
 
-## Technology stack
+## 🚀 Quick Start
 
-| Layer | Choice | Role |
-|---|---|---|
-| Language | Python 3.10+ | Application code |
-| UI | Streamlit | Chat page, history, insights |
-| Orchestration | LangGraph | Three-node conversation graph |
-| Model access | LangChain Google GenAI | Gemini client with structured output |
-| Schemas | Pydantic | State, patches, reports, telemetry |
-| Storage | SQLite (`sqlite3`) | Reflections, commitments, memory, quota accounting |
-| Config | `python-dotenv` | `.env` loading |
-
----
-
-## Quick start
-
-**1. Clone**
+### 1. Clone the repository
 
 ```bash
-git clone https://github.com/aryanZZ25/production_agent.git
+git clone [https://github.com/aryanZZ25/production_agent.git](https://github.com/aryanZZ25/production_agent.git)
 cd production_agent
 ```
 
-**2. Create a virtual environment**
+### 2. Create and activate a virtual environment
 
 ```bash
 # macOS / Linux
@@ -275,135 +258,138 @@ python -m venv .venv
 .venv\Scripts\activate
 ```
 
-**3. Install dependencies**
+### 3. Install dependencies
 
-The repository has no `requirements.txt`, so install the packages directly:
+> [!NOTE]
+> This repository does not currently include a `requirements.txt`—install the packages directly:
 
 ```bash
 pip install streamlit langgraph langchain-google-genai langchain-core pydantic python-dotenv httpx
 ```
 
-`httpx` is only imported by `tests/test_gemini_budget.py`.
+*(Note: `httpx` is only required for running `tests/test_gemini_budget.py`.)*
 
-**4. Configure**
+### 4. Configure your API key
 
 ```bash
 cp .env.example .env      # Windows: copy .env.example .env
 ```
 
-Add a key from [Google AI Studio](https://aistudio.google.com/) to `.env`:
+Get an API key from [Google AI Studio](https://aistudio.google.com/) and add it to `.env`:
 
 ```env
 GEMINI_API_KEY=your_api_key_here
 ```
 
-**5. Run**
+### 5. Launch Pluto
 
 ```bash
 streamlit run app.py
 ```
 
-The History and Insights pages appear in Streamlit's sidebar.
+Navigate between **Reflection Chat**, **History**, and **Insights** using the Streamlit sidebar.
 
 ---
 
-## Configuration
+## 🔧 Configuration
 
-Everything is read from `.env`; [`.env.example`](.env.example) lists every variable with its default.
+All settings are loaded from `.env` (see [`.env.example`](.env.example) for the complete reference).
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `GEMINI_API_KEY` | none (required) | API key. `GOOGLE_API_KEY` is accepted as a fallback. |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | Model name |
-| `GEMINI_REASONING_EFFORT` | `low` | Reasoning effort for Gemini 2.5 and 3 models. `none`, `off`, or empty disables it. |
-| `GEMINI_CHAT_OUTPUT_TOKENS` | `768` | Output cap per chat turn |
-| `GEMINI_REFLECTION_OUTPUT_TOKENS` | `960` | Output cap for the reflection report |
-| `GEMINI_INSIGHTS_OUTPUT_TOKENS` | `800` | Output cap for the weekly review |
-| `GEMINI_TPM_LIMIT` `GEMINI_RPM_LIMIT` `GEMINI_RPD_LIMIT` `GEMINI_TPD_LIMIT` | `250000` `15` `1000` `none` | Quota profile. Check Google AI Studio or Cloud quotas for your project. |
-| `GEMINI_BUDGET_UTILIZATION` | `0.80` | Fraction of each limit Pluto will use |
-| `GEMINI_REFLECTION_RESERVE` | `1400` | Tokens held back so the final report can still be admitted |
-| `GEMINI_TIMEOUT` `GEMINI_WAIT_TIMEOUT` `GEMINI_MAX_RETRIES` | `25` `180` `2` | Request timeout (s), max wait for budget (s), retries |
-| `GEMINI_BUDGET_DB` | `gemini_budget.sqlite3` beside the code | Shared budget file; point all Pluto processes on the host at one file |
-| `PLUTO_DIAGNOSTICS` | `0` | `1`, `true`, or `yes` shows per-call diagnostics in the app |
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `GEMINI_API_KEY` | *(required)* | Gemini API key (`GOOGLE_API_KEY` accepted as fallback) |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Target Gemini model |
+| `GEMINI_REASONING_EFFORT` | `low` | Reasoning effort for Gemini 2.5/3 (`none`/`off`/empty disables) |
+| `GEMINI_CHAT_OUTPUT_TOKENS` | `768` | Max output tokens per chat turn |
+| `GEMINI_REFLECTION_OUTPUT_TOKENS` | `960` | Max output tokens for daily reflection reports |
+| `GEMINI_INSIGHTS_OUTPUT_TOKENS` | `800` | Max output tokens for weekly reviews |
+| `GEMINI_TPM_LIMIT` / `RPM` / `RPD` / `TPD` | `250000` / `15` / `1000` / `none` | Quota limits matching your AI Studio or Cloud project |
+| `GEMINI_BUDGET_UTILIZATION` | `0.80` | Safety fraction of each limit Pluto is allowed to consume |
+| `GEMINI_REFLECTION_RESERVE` | `1400` | Token reserve held back for the final reflection report |
+| `GEMINI_TIMEOUT` / `WAIT_TIMEOUT` / `MAX_RETRIES` | `25` / `180` / `2` | Request timeout (s), max budget wait (s), retry count |
+| `GEMINI_BUDGET_DB` | `gemini_budget.sqlite3` | Shared budget ledger path for multi-process runs on one host |
+| `PLUTO_DIAGNOSTICS` | `0` | Set to `1`, `true`, or `yes` to surface per-call telemetry in the UI |
 
-Also supported: `GEMINI_TEMPERATURE`, `GEMINI_ITPM_LIMIT`, `GEMINI_OTPM_LIMIT`, `GEMINI_CONTEXT_LIMIT`, `GEMINI_MODEL_OUTPUT_LIMIT`, `GEMINI_CONTEXT_BUDGET`.
+<details>
+<summary><b>Additional supported overrides</b></summary>
+
+`GEMINI_TEMPERATURE`, `GEMINI_ITPM_LIMIT`, `GEMINI_OTPM_LIMIT`, `GEMINI_CONTEXT_LIMIT`, `GEMINI_MODEL_OUTPUT_LIMIT`, `GEMINI_CONTEXT_BUDGET`
+
+</details>
 
 ---
 
-## Project structure
+## 🧪 Testing
 
+Run the offline unit and UI test suite (synthetic data, temporary SQLite DBs, simulated clocks—**zero API calls**):
+
+```bash
+python -m unittest discover -s tests -v
 ```
+
+> [!WARNING]
+> **Streamlit Version Note:** The full suite passes on **Python 3.12 + Streamlit 1.45.1**. On **Streamlit 1.68.0**, the 5 tests in `tests/test_streamlit_ui.py` fail with `FileNotFoundError` because `AppTest.from_file("app.py")` resolves paths relative to the test file. All core and budget tests remain unaffected.
+
+**Live evaluation scripts** *(these call the Gemini API and consume quota)*:
+
+| Script | Purpose |
+| :--- | :--- |
+| `tests/live_eval.py` | End-to-end conversational quality evaluation |
+| `tests/live_15turn_benchmark.py` | 15-turn reflection benchmark with per-call diagnostics |
+| `test.py` | Single budgeted smoke test against a temporary database |
+
+---
+
+## 📁 Project Structure
+
+```text
 production_agent/
-├── app.py                     # Streamlit entry point: reflection chat
-├── llm.py                     # LangGraph graph, structured Gemini calls, report and insights
-├── gemini_budget.py           # SQLite admission control and rate-limit handling
-├── database.py                # Schema, migrations, reflections, commitments, memory
-├── analytics.py               # Deterministic streaks, completion, postponement stats
-├── models.py                  # Pydantic schemas and state-patch logic
-├── theme.py                   # Streamlit styling
+├── app.py                        # Streamlit entry point (daily reflection chat)
+├── llm.py                        # LangGraph graph, structured Gemini calls, reports & insights
+├── gemini_budget.py              # Cross-process SQLite admission controller
+├── database.py                   # Schema, migrations, reflections, commitments, memory
+├── analytics.py                  # Deterministic streaks, completion & postponement stats
+├── models.py                     # Pydantic schemas & state-patch logic
+├── theme.py                      # Custom Streamlit styling
 ├── pages/
-│   ├── history.py             # History, commitments, memory management
-│   └── insights.py            # Analytics and weekly review
+│   ├── history.py                # Reflection history, commitments & memory manager
+│   └── insights.py               # Analytics dashboard & weekly review
 ├── tests/
-│   ├── test_gemini_budget.py
-│   ├── test_pluto_core.py
-│   ├── test_streamlit_ui.py
-│   ├── live_eval.py               # live Gemini evaluation
-│   └── live_15turn_benchmark.py   # live Gemini 15-turn benchmark
-├── test.py                    # budgeted Gemini smoke test on a temporary database
-├── docs/assets/               # README banners (light and dark SVG)
+│   ├── test_gemini_budget.py     # Admission controller & rate-limit tests
+│   ├── test_pluto_core.py        # State patch, DB, and analytics tests
+│   ├── test_streamlit_ui.py      # Streamlit AppTest UI suite
+│   ├── live_eval.py              # Live conversational quality eval
+│   └── live_15turn_benchmark.py  # Live 15-turn benchmark
+├── test.py                       # Budgeted Gemini smoke test
+├── docs/assets/                  # Light & dark SVG README banners
 ├── .env.example
 └── .gitignore
 ```
 
 ---
 
-## Testing
+## 🔒 Privacy & Known Limitations
 
-```bash
-python -m unittest discover -s tests -v
-```
+**Privacy:** `reflections.db`, `gemini_budget.sqlite3`, and `.env` stay strictly local and are excluded via `.gitignore`. The budget ledger stores only token counts and timestamps. Only conversation text is sent to the Gemini API to generate replies, reports, and reviews.
 
-The three `test_*.py` modules use synthetic data, temporary databases, and simulated clocks. They make no live API calls.
-
-> **Streamlit version:** the suite passes on Python 3.12 with Streamlit 1.45.1. On Streamlit 1.68.0, the five tests in `test_streamlit_ui.py` fail with `FileNotFoundError`, because `AppTest.from_file("app.py")` resolves the path relative to the test file. The other tests are unaffected.
-
-These scripts **do** call Gemini and spend quota:
-
-| Script | Purpose |
-|---|---|
-| `tests/live_eval.py` | End-to-end conversational quality evaluation |
-| `tests/live_15turn_benchmark.py` | 15-turn conversation and reflection benchmark with diagnostics |
-| `test.py` | One budgeted smoke call against a temporary database |
+**Current Limitations:**
+- **Single local user** — No auth or multi-user mode; budget sharing works across processes on one host, not across machines.
+- **Gemini-only** — Model integration, quota profiles, and rate-limit handling specifically target Gemini.
+- **Keyword-based memory retrieval** — Uses token overlap rather than vector embeddings, so paraphrased references to older topics can be missed.
+- **Bounded sessions** — Reflections are capped at 10 turns and 8 questions.
+- **Estimated pre-flight tokens** — Reservations use estimates and reconcile with measured usage post-call.
+- **Packaging & media** — No `requirements.txt`, `LICENSE`, or UI screenshots are bundled yet.
 
 ---
 
-## Privacy
+## 🗺️ Roadmap
 
-`reflections.db`, `gemini_budget.sqlite3`, and `.env` stay on your machine and are excluded by `.gitignore`. The budget database stores counts and timestamps only. Conversation text is sent to the Gemini API to generate replies, reports, and reviews; nothing else leaves your machine.
-
----
-
-## Limitations
-
-- **Single local user.** There is no authentication or multi-user support. Budget sharing works across processes on one host, not across machines.
-- **Gemini only.** The model layer, quota profiles, and rate-limit handling target Gemini.
-- **Keyword-based memory retrieval.** Relevance uses token overlap, not embeddings, so paraphrased references to old topics can be missed.
-- **Bounded sessions.** A reflection is capped at 10 turns and 8 questions.
-- **Pre-flight token counts are estimates.** Reservations are corrected with measured usage after each call.
-- **No packaged dependency file or license file** is currently in the repository.
-- **No screenshots** are included yet.
+- [ ] Voice input for hands-free daily reflections
+- [ ] Monthly summaries *(weekly reviews already shipped)*
+- [ ] Export reflections to PDF
 
 ---
 
-## Roadmap
-
-- [ ] Voice input
-- [ ] Monthly summaries (weekly reviews are implemented)
-- [ ] Export reflections as PDF
-
----
-
-## Author
-
-**Aryan Zinge** · [github.com/aryanZZ25](https://github.com/aryanZZ25)
+<p align="center">
+  Built by <b>Aryan Zinge</b> · <a href="https://github.com/aryanZZ25">github.com/aryanZZ25</a>
+</p>
